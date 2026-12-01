@@ -2119,3 +2119,37 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   aplikacji. Dlatego pełny przebieg `update` → instalator nie został odpalony
   na tej maszynie; zweryfikowane osobno: pobranie+hash, rozpakowany payload,
   start aplikacji, decyzja `--check`, blokada przy działającym pqTERM.
+
+## Podpis self-signed instalatora i aplikacji (2026-12-01, `dev`)
+
+- **Zgłoszenie użytkownika:** okno „System Windows ochronił ten komputer"
+  (SmartScreen, „Nieznany wydawca") przy `pqTERM-Setup-1.9.3.exe`. Żądanie:
+  podpis własny (self-signed), za darmo, wbudowany w program.
+- **Fix** (`scripts/selfsign.cjs`): certyfikat `CN=pqTERM Self-Signed`
+  (CodeSigningCert, EKU 1.3.6.1.5.5.7.3.3, 10 lat) w `Cert:\CurrentUser\My`;
+  publiczny `.cer` eksportowany do `.pq-signing/` (gitignore — klucz nie
+  opuszcza magazynu). Podpis `Set-AuthenticodeSignature` SHA-256.
+- **Hooki electron-buildera:** `afterPack` → `scripts/sign-app.cjs` podpisuje
+  `release\win-unpacked\pqterm.exe` **przed** NSIS-em; `afterAllArtifactBuild`
+  → `scripts/sign-artifacts.cjs` podpisuje setup. `win.signAndEditExecutable`
+  zostaje `false` (rcedit nie jest potrzebny).
+- **Zaufanie na maszynie klienta:** `build/installer.nsh` (`!macro customInstall`)
+  robi `certutil -user -addstore -f Root` i `… TrustedPublisher` na
+  `$INSTDIR\pqterm-selfsigned.cer` (`extraFiles`). `Import-Certificate` do
+  `CurrentUser\Root` **nie działa** — „UI is not allowed in this operation";
+  `certutil -f` działa bez okienka i bez admina.
+- **Dowód:** `Get-AuthenticodeSignature` → `Valid`, `CN=pqTERM Self-Signed`
+  dla `release\pqTERM-Setup-1.9.4.exe` i `release\win-unpacked\pqterm.exe`;
+  pobrany z release'a asset (87 959 440 B, sha256 `6740a3a5…`) też `Valid`;
+  podpisany `pqterm.exe` wstaje (6 procesów, okno `pqTERM`, profil testowy
+  usunięty), produkcja nietknięta; `pqterm update --check` → `null`.
+- **Bramki (dev i test):** `npm run test:unit` **268/268**, oba typechecki,
+  `npm run check:version` OK (1.9.4).
+- **Wydanie:** https://github.com/xwaytheory/pqTERM/releases/tag/v1.9.4,
+  tag `v1.9.4` na `572f61e`.
+- **Znane ograniczenia:** (1) pierwsze uruchomienie setupu nadal pokazuje
+  SmartScreen — certyfikat jest zaufany dopiero po instalacji, więc plik trzeba
+  „odblokować" (`Unblock-File`) albo kliknąć „Uruchom mimo to"; każda kolejna
+  aktualizacja przez `pqterm update` idzie bez okna (node nie nadaje MOTW).
+  (2) `.blockmap` powstaje przed podpisem, więc jest nieaktualny — nie
+  publikujemy go i nie używamy `electron-updater`.
