@@ -97,6 +97,22 @@ Nie usuwaj / nie łam src/, package.json, host/ — Phase 1 ich nie zastępuje.
 
 ---
 
+## Instalacja kliencka (bez okna SmartScreen)
+
+Jedna linia w konsoli — pobiera najnowsze wydanie przez PowerShell (bez Mark-of-the-Web), odblokowuje plik i instaluje cicho:
+
+```powershell
+irm https://raw.githubusercontent.com/xwaytheory/pqTERM/main/install.ps1 | iex
+```
+
+Bez Node.js, bez gita, bez repo; profil to wyłącznie `%AppData%\pqTERM-pr`. Katalog instalacji zmienisz przez `-Dir`, a samo pobranie bez instalacji przez `-NoRun`:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xwaytheory/pqTERM/main/install.ps1))) -Dir C:\Apps\pqTERM
+```
+
+Ręcznie pobrany `pqTERM-Setup-*.exe` pokaże SmartScreen (plik z internetu, certyfikat własny bez reputacji) — wtedy `Unblock-File .\pqTERM-Setup-*.exe` albo „Uruchom mimo to" raz.
+
 ## Nowy komputer (instalacja od zera)
 
 1. Zainstaluj [Node.js LTS](https://nodejs.org/) i [Git](https://git-scm.com/).
