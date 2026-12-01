@@ -41,3 +41,5 @@ graphify-out/
 
 # python bytecode caches from vendored skill scripts
 __pycache__/
+# self-signed code signing material (private key stays in the cert store)
+.pq-signing/

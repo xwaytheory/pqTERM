@@ -2,7 +2,14 @@
 
 Siatka terminali dla agentów AI na Windows. Workspace'y po lewej, 1–20 żywych TUI po prawej.
 
-**Wersja: 1.9.3** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+**Wersja: 1.9.4** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+
+## Nowości 1.9.4
+
+- **Podpis własny (self-signed), bez CA i bez kosztów.** `npm run dist` tworzy certyfikat `CN=pqTERM Self-Signed` w magazynie użytkownika (`Cert:\CurrentUser\My`), podpisuje nim `pqterm.exe` i instalator (`scripts/selfsign.cjs` + hooki `afterPack`/`afterAllArtifactBuild`). Klucz prywatny nie opuszcza maszyny, publiczny `.cer` jedzie w instalatorze.
+- **Instalator ufa temu certyfikatowi.** `build/installer.nsh` po instalacji robi `certutil -user -addstore -f Root` i `TrustedPublisher`, więc Windows widzi wydawcę „pqTERM Self-Signed" i podpis jest `Valid` — bez okienka certyfikatu.
+- **Pierwsze uruchomienie instalatora nadal wymaga „Uruchom mimo to"** (albo `Unblock-File`), bo certyfikat jest zaufany dopiero po instalacji. Każda kolejna aktualizacja przez `pqterm update` idzie już bez żadnego okna — plik pobiera node, więc nie ma Mark-of-the-Web.
+- **`npm run sign`** — ręczne `ensure | sign <pliki> | trust | status <pliki>`.
 
 ## Nowości 1.9.3
 
