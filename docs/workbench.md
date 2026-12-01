@@ -2197,3 +2197,19 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
 - **Czego nie zautomatyzowano:** samego gestu OS → okno (brak narzędzia do
   syntetycznego DnD w Electronie); logika wyboru pane'u i cytowania ścieżek jest
   pokryta testami, ścieżka pane-level działała wcześniej bez zmian.
+
+## Release 1.9.5 (2026-12-01)
+
+- Wersja 1.9.5 w 8 miejscach (`package.json`, oba locki, oba `Cargo.toml`,
+  `Cargo.lock` ×2, `tauri.conf.json`, `version.rs`, README);
+  `npm run check:version` OK.
+- Zawartość: DnD pliku na całe okno (wyżej), reszta bez zmian.
+- Instalator: `release\pqTERM-Setup-1.9.5.exe` (87 959 904 B), podpis
+  `CN=pqTERM Self-Signed` → `Valid` (setup i `pqterm.exe` w payloadzie),
+  `package.json` w `app.asar.unpacked` = 1.9.5, `.cer` w payloadzie.
+- Bramki: `npm run test:unit` **272/272** (dev i test), oba typechecki,
+  `npm run build` OK.
+- Wydanie: https://github.com/xwaytheory/pqTERM/releases/tag/v1.9.5
+  (tag `v1.9.5` na `94c92ff`). Pobrany asset: sha256 `d72bb6ba…` zgodny
+  z lokalnym, podpis `Valid`; `install.ps1` (raw `main`) wybiera 1.9.5
+  i nie zostawia MOTW.
