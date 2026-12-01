@@ -2153,3 +2153,28 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   aktualizacja przez `pqterm update` idzie bez okna (node nie nadaje MOTW).
   (2) `.blockmap` powstaje przed podpisem, więc jest nieaktualny — nie
   publikujemy go i nie używamy `electron-updater`.
+
+## Instalacja bez okna SmartScreen (`install.ps1`) (2026-12-01, `dev`)
+
+- **Zgłoszenie użytkownika:** po podpisaniu 1.9.4 SmartScreen nadal blokuje
+  (`Wydawca: pqTERM Self-Signed`, przycisk „Uruchom mimo to"). Żądanie: darmowo,
+  żeby okno nie wyskakiwało.
+- **Root cause:** SmartScreen patrzy na Mark-of-the-Web + reputację w chmurze,
+  nie na poprawność podpisu. Certyfikat self-signed nigdy nie zbierze reputacji,
+  więc pobrany `.exe` zawsze dostanie to okno. Znika ono tylko wtedy, gdy plik
+  nie ma MOTW.
+- **Fix** (`install.ps1`): pobiera asset najnowszego wydania przez
+  `Invoke-WebRequest` (konsola nie nadaje MOTW), robi `Unblock-File` i odpala
+  instalację cicho `/S /D=<katalog>`. Uruchamiane jako
+  `irm https://raw.githubusercontent.com/xwaytheory/pqTERM/main/install.ps1 | iex`
+  — skrypt żyje w pamięci, więc żaden plik nie dostaje MOTW i **żadne okno się
+  nie pojawia**. Parametry `-Dir`, `-NoRun`.
+- **Dowód:** lokalnie i przez opublikowany URL (raw, `main`): pobrane
+  `pqTERM-Setup-1.9.4.exe`, `Get-Item -Stream Zone.Identifier` → brak,
+  `Get-AuthenticodeSignature` → `Valid`; `-NoRun` nie uruchamia instalatora.
+- **Czego nie odpalono:** samego `/S` na tej maszynie — instalator zamyka
+  działający `pqterm.exe` (patrz wpis o podpisie), więc test „na żywo" tylko
+  przy zamkniętej aplikacji.
+- **Alternatywa dla ręcznie pobranego pliku:** `Unblock-File` (albo Właściwości →
+  Odblokuj) przed uruchomieniem; „Uruchom mimo to" wraca przy każdej nowej
+  wersji, bo zmienia się hash pliku.
