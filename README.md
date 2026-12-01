@@ -2,7 +2,11 @@
 
 Siatka terminali dla agentów AI na Windows. Workspace'y po lewej, 1–20 żywych TUI po prawej.
 
-**Wersja: 1.9.4** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+**Wersja: 1.9.5** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+
+## Nowości 1.9.5
+
+- **Plik upuszczony gdziekolwiek na okno.** Wcześniej DnD działał tylko nad pane'em z uruchomionym CLI; poza nim Chromium próbował otworzyć `file://`. Teraz okno zawsze przechwytuje upuszczenie, a ścieżki (cytowane, z trailing space, bez Entera) trafiają do pane'u pod kursorem → aktywnego → pierwszego żywego. Wiele plików i foldery też.
 
 ## Nowości 1.9.4
 
