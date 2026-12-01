@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { quotePath, formatDroppedPaths, pathShellForPane } from './dropPaths.ts'
+import { quotePath, formatDroppedPaths, pathShellForPane, pickDropTarget } from './dropPaths.ts'
 
 describe('quotePath cmd/pwsh', () => {
   it('leaves simple paths unquoted', () => {
@@ -118,5 +118,29 @@ describe('pathShellForPane ENGINE_SPECS matrix contract', () => {
       const expected = engine === 'shell' ? 'pwsh' : 'cmd'
       assert.equal(pathShellForPane({ engine }), expected, engine)
     }
+  })
+})
+
+describe('pickDropTarget', () => {
+  const panes = [
+    { id: 'a', engine: null },
+    { id: 'b', engine: 'codebuddy' },
+    { id: 'c', engine: 'opencode' }
+  ]
+
+  it('prefers the pane under the cursor when it has an engine', () => {
+    assert.equal(pickDropTarget(panes, 'c', 'b')?.id, 'c')
+  })
+
+  it('falls back to the focused pane when the cursor sits on a dead pane', () => {
+    assert.equal(pickDropTarget(panes, 'a', 'c')?.id, 'c')
+  })
+
+  it('falls back to the first live pane when nothing is focused', () => {
+    assert.equal(pickDropTarget(panes, null, null)?.id, 'b')
+  })
+
+  it('returns null when no pane runs an engine', () => {
+    assert.equal(pickDropTarget([{ id: 'a', engine: null }], 'a', 'a'), null)
   })
 })

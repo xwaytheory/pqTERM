@@ -2178,3 +2178,22 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
 - **Alternatywa dla ręcznie pobranego pliku:** `Unblock-File` (albo Właściwości →
   Odblokuj) przed uruchomieniem; „Uruchom mimo to" wraca przy każdej nowej
   wersji, bo zmienia się hash pliku.
+
+## DnD pliku na całe okno (2026-12-01, `dev`)
+
+- **Zgłoszenie użytkownika:** przeciągnięcie pliku ma działać „jak typowy
+  drag'n'drop do okna" na dowolnym CLI, dla dowolnego pliku.
+- **Stan przed:** `TerminalPane.onDropFiles` (od 2026-09-12) wstawiał cytowane
+  ścieżki, ale tylko gdy kursor był nad pane'em **z silnikiem**. Poza pane'em
+  (sidebar, titlebar, przerwy, pane bez silnika) nikt nie wołał `preventDefault`,
+  więc Chromium próbował otworzyć `file://` w oknie aplikacji.
+- **Fix** (`DeckScreen.tsx`): window-level `dragover`/`drop` — zawsze
+  `preventDefault` dla `Files`, a upuszczenie poza żywym pane'em trafia do
+  pane'u pod kursorem, potem do aktywnego, potem do pierwszego żywego
+  (`pickDropTarget` w `lib/dropPaths.ts`). Pane-level handler bez zmian:
+  gdy zadziała, window-level go pomija (`defaultPrevented`).
+- **Dowód:** `pickDropTarget` — 4 nowe testy (kursor > focus > pierwszy żywy >
+  null); `npm run test:unit` **272/272**, oba typechecki, `npm run build` OK.
+- **Czego nie zautomatyzowano:** samego gestu OS → okno (brak narzędzia do
+  syntetycznego DnD w Electronie); logika wyboru pane'u i cytowania ścieżek jest
+  pokryta testami, ścieżka pane-level działała wcześniej bez zmian.

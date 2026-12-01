@@ -53,3 +53,22 @@ export function formatDroppedPaths(paths: string[], shell: PathShell = 'cmd'): s
   if (!parts.length) return ''
   return parts.join(' ') + ' '
 }
+
+/**
+ * Which pane takes a file dropped outside a live pane (sidebar, titlebar, gaps,
+ * a pane without an engine): the pane under the cursor if it can take input,
+ * then the focused one, then the first live pane.
+ */
+export function pickDropTarget<T extends { id: string; engine: string | null }>(
+  panes: T[],
+  underId: string | null,
+  focusedId: string | null
+): T | null {
+  const live = (pane: T | undefined): pane is T => Boolean(pane && pane.engine)
+  return (
+    panes.find((p) => p.id === underId && live(p)) ??
+    panes.find((p) => p.id === focusedId && live(p)) ??
+    panes.find(live) ??
+    null
+  )
+}

@@ -19,6 +19,7 @@ import TerminalPane from '../components/TerminalPane'
 import ErrorBoundary from '../components/ErrorBoundary'
 import NewWorkspaceModal from '../components/NewWorkspaceModal'
 import SettingsModal from '../components/SettingsModal'
+import { formatDroppedPaths, pathShellForPane, pickDropTarget } from '../lib/dropPaths'
 
 interface Hover {
   zone: SnapZone | null
@@ -114,6 +115,38 @@ export default function DeckScreen({ snap }: { snap: AppSnapshot }) {
   const liveRef = useRef({ ws, panes, zoomedId, layoutKey })
   liveRef.current = { ws, panes, zoomedId, layoutKey }
   const draggedTitle = drag ? panes.find((p) => p.id === drag.paneId)?.title ?? '' : ''
+  // Plik upuszczony poza żywym pane'em (sidebar, pasek, przerwy, pane bez silnika)
+  // trafia do pane'u pod kursorem albo aktywnego — i nigdy nie otwiera file:// w oknie.
+  const dropRef = useRef({ panes, focus })
+  dropRef.current = { panes, focus }
+  useEffect(() => {
+    const fileDrag = (e: DragEvent): boolean => [...(e.dataTransfer?.types ?? [])].includes('Files')
+    const onOver = (e: DragEvent): void => {
+      if (!fileDrag(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+    const onDrop = (e: DragEvent): void => {
+      if (!fileDrag(e)) return
+      const handledByPane = e.defaultPrevented
+      e.preventDefault()
+      if (handledByPane) return
+      const files = [...(e.dataTransfer?.files ?? [])]
+      if (!files.length) return
+      const under = (e.target as Element | null)?.closest?.('[data-pane-id]')?.getAttribute('data-pane-id') ?? null
+      const target = pickDropTarget(dropRef.current.panes, under, dropRef.current.focus)
+      if (!target) return
+      const paths = files.map((f) => window.pq.files.pathFor(f)).filter(Boolean)
+      const payload = formatDroppedPaths(paths, pathShellForPane({ engine: target.engine }))
+      if (payload) window.pq.terminals.write(target.id, payload)
+    }
+    window.addEventListener('dragover', onOver)
+    window.addEventListener('drop', onDrop)
+    return () => {
+      window.removeEventListener('dragover', onOver)
+      window.removeEventListener('drop', onDrop)
+    }
+  }, [])
 
   function requestPaneFocus(workspaceId: string, paneId: string): void {
     setFocus(paneId)
