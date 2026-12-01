@@ -1,6 +1,6 @@
 {
   "name": "pqterm",
-  "version": "1.9.2",
+  "version": "1.9.3",
   "description": "pqTERM — nerd terminal grid for AI coding agents",
   "main": "./out/main/index.js",
   "author": "pq",
@@ -37,7 +37,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "artifactName": "pqTERM-Setup-${version}.${ext}"
     },
     "msi": {
       "oneClick": false,
@@ -62,7 +63,9 @@
     ],
     "asarUnpack": [
       "**/*.node",
-      "**/node-pty/**"
+      "**/node-pty/**",
+      "scripts/pqterm-update.cjs",
+      "package.json"
     ]
   },
   "dependencies": {

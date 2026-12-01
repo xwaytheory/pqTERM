@@ -1334,6 +1334,9 @@ function findUpdateScript(start: string): string | null {
   let dir = start
   for (let i = 0; i < 5; i++) {
     const candidate = join(dir, 'scripts', 'pqterm-update.cjs')
+    // w spakowanej aplikacji skrypt leży w app.asar.unpacked — node nie czyta asara
+    const unpacked = candidate.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2')
+    if (unpacked !== candidate && existsSync(unpacked)) return unpacked
     if (existsSync(candidate)) return candidate
     const parent = dirname(dir)
     if (parent === dir) return null

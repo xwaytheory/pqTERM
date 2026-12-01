@@ -14,7 +14,10 @@ import {
   parsePending,
   formatPending,
   inTree,
-  quoteForShell
+  quoteForShell,
+  versionNewer,
+  setupAsset,
+  releaseNotice
 } from '../../scripts/pqterm-update.cjs'
 
 const root = resolve('pqterm-root')
@@ -126,4 +129,47 @@ test('pending rows only count inside this install tree', () => {
   assert.equal(inTree(root, root), true)
   assert.equal(inTree(root, join(root, '..', 'other-pqTERM')), false)
   assert.equal(inTree(root, 'C:\\Users\\pq\\AppData\\Local\\Temp\\pq-sandbox'), false)
+})
+
+test('release versions compare numerically, not as text', () => {
+  assert.equal(versionNewer('1.9.10', '1.9.9'), true)
+  assert.equal(versionNewer('1.9.3', '1.9.2'), true)
+  assert.equal(versionNewer('2.0.0', '1.99.99'), true)
+  assert.equal(versionNewer('1.9.2', '1.9.2'), false)
+  assert.equal(versionNewer('1.9.2', '1.9.10'), false)
+  assert.equal(versionNewer('v1.9.3', '1.9.2'), true)
+})
+
+test('only the NSIS setup asset from a release is offered', () => {
+  const release = {
+    tag_name: 'v1.9.4',
+    assets: [
+      { name: 'pqTERM-Setup-1.9.4.exe.blockmap', browser_download_url: 'https://x/blockmap' },
+      { name: 'pqTERM-Setup-1.9.4.exe', browser_download_url: 'https://x/setup' },
+      { name: 'pq 1.9.4.msi', browser_download_url: 'https://x/msi' }
+    ]
+  }
+  assert.deepEqual(setupAsset(release), {
+    version: '1.9.4',
+    name: 'pqTERM-Setup-1.9.4.exe',
+    url: 'https://x/setup'
+  })
+  assert.equal(setupAsset({ tag_name: 'v1.9.4', assets: [] }), null)
+  assert.equal(setupAsset({ assets: [{ name: 'pqTERM-Setup-1.9.4.exe', browser_download_url: 'http://x' }] }), null)
+})
+
+test('a client install is told to run pqterm update only when GitHub is newer', () => {
+  assert.equal(releaseNotice('1.9.3', '1.9.3'), null)
+  assert.equal(releaseNotice('1.9.3', '1.9.2'), null)
+  const notice = releaseNotice('1.9.3', '1.9.4')
+  assert.match(notice.text, /1\.9\.4/)
+  assert.match(notice.text, /pqterm update/)
+  assert.equal(releaseNotice('', '1.9.4'), null)
+})
+
+test('without node.exe the shim runs pqterm.exe as node', () => {
+  const shim = shimBody('C:\pq\pqterm.exe', 'C:\pq\scripts\pqterm-update.cjs', true)
+  assert.match(shim, /set ELECTRON_RUN_AS_NODE=1/)
+  assert.match(shim, /pqterm\.exe/)
+  assert.doesNotMatch(shimBody('C:\node.exe', 'C:\pq\scripts\pqterm-update.cjs'), /ELECTRON_RUN_AS_NODE/)
 })

@@ -2,7 +2,13 @@
 
 Siatka terminali dla agentów AI na Windows. Workspace'y po lewej, 1–20 żywych TUI po prawej.
 
-**Wersja: 1.9.2** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+**Wersja: 1.9.3** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+
+## Nowości 1.9.3
+
+- **Instalator dla klienta.** `npm run dist` daje `pqTERM-Setup-1.9.3.exe` (NSIS, per-user, bez admina) — instalacja jednym plikiem, bez repo, bez node'a i bez gita. Edycja kliencka to wyłącznie profil `pqTERM-pr`.
+- **`pqterm update` działa też bez gita.** Na instalacji klienckiej komenda sprawdza najnowsze wydanie na GitHubie, pobiera instalator nowszej wersji i uruchamia go cicho (`/S /D=<katalog instalacji>`). W repo (dev/test/main) zostaje dotychczasowy fast-forward. Komenda `pqterm` w PATH działa nawet bez node.exe — odpala własny `pqterm.exe` z `ELECTRON_RUN_AS_NODE=1`.
+- **Skrypt updatera jest poza asarem.** `scripts/pqterm-update.cjs` i `package.json` lądują w `resources\app.asar.unpacked`, więc node ma do nich dostęp w spakowanej aplikacji.
 
 ## Nowości 1.9.2
 

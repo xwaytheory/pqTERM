@@ -45,7 +45,11 @@ const STATIC_ALLOWED = [
   'blocking@1.7.0',
   // product 1.9.0: `cargo info zeroize@1.9.0` confirms the real crate version;
   // the bump diff touches only the local crates in each lock.
-  'zeroize@1.9.0'
+  'zeroize@1.9.0',
+  // product 1.9.3: `cargo info indexmap@1.9.3` confirms the real crate version
+  // (checksum bd070e39… matches crates.io); the bump diff touches only `pq` in
+  // src-tauri/Cargo.lock. indexmap 1.9.3 predates the bump — it is not a scar.
+  'indexmap@1.9.3'
 ]
 const allowed = new Set([
   ...STATIC_ALLOWED,

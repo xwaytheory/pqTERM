@@ -1,6 +1,7 @@
 const { spawnSync } = require('child_process')
-const { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } = require('fs')
-const { homedir } = require('os')
+const { createWriteStream, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } = require('fs')
+const https = require('https')
+const { homedir, tmpdir } = require('os')
 const { dirname, join, relative, resolve } = require('path')
 
 // Daily copies follow GitHub. wip keeps its index; feat/* stays isolated.
@@ -97,8 +98,9 @@ function pathWithBin(current, bin) {
   return String(current).replace(/;+\s*$/, '') + ';' + bin
 }
 
-function shimBody(node, script) {
-  return `@echo off\r\n"${node}" "${script}" %*\r\n`
+function shimBody(node, script, runAsNode = false) {
+  const env = runAsNode ? 'set ELECTRON_RUN_AS_NODE=1\r\n' : ''
+  return `@echo off\r\n${env}"${node}" "${script}" %*\r\n`
 }
 
 function parsePending(text) {
@@ -118,6 +120,196 @@ function formatPending(rows) {
 
 const PENDING_TEXT = 'Aktualizacja została przerwana przed przebudową. Zamknij pqTERM i w cmd wpisz: pqterm update'
 
+// ── Wydania (instalacja kliencka bez gita) ────────────────────────────────
+// Klient nie ma repo ani node'a: `pqterm update` pobiera instalator z najnowszego
+// release'a na GitHubie i uruchamia go cicho (/S /D=<katalog instalacji>).
+const RELEASES_API = 'https://api.github.com/repos/xwaytheory/pqTERM/releases/latest'
+const SETUP_NAME = /^pqTERM-Setup-(\d+\.\d+\.\d+)\.exe$/i
+const CHECK_TTL_MS = 6 * 60 * 60 * 1000
+
+function versionParts(v) {
+  return String(v || '').trim().replace(/^v/i, '').split('.').slice(0, 3).map((n) => Number.parseInt(n, 10) || 0)
+}
+
+function versionNewer(remote, local) {
+  const a = versionParts(remote)
+  const b = versionParts(local)
+  for (let i = 0; i < 3; i++) {
+    const x = a[i] || 0
+    const y = b[i] || 0
+    if (x !== y) return x > y
+  }
+  return false
+}
+
+function setupAsset(release) {
+  const assets = Array.isArray(release?.assets) ? release.assets : []
+  for (const asset of assets) {
+    const m = SETUP_NAME.exec(String(asset?.name || ''))
+    const url = String(asset?.browser_download_url || '')
+    if (m && /^https:\/\//i.test(url)) return { version: m[1], name: String(asset.name), url }
+  }
+  return null
+}
+
+function releaseNotice(version, remoteVersion) {
+  if (!version || !remoteVersion || !versionNewer(remoteVersion, version)) return null
+  return { text: `Jest wersja ${remoteVersion} (tu ${version}). Zamknij pqTERM i w cmd wpisz: pqterm update` }
+}
+
+/** Instalacja z gita (dev/test/main) vs kliencka (rozpakowany instalator). */
+function isGitInstall(root) {
+  try {
+    git(root, ['rev-parse', '--git-dir'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Katalog instalacji: scripts/ leży w <instalacja>\resources\app.asar.unpacked\scripts. */
+function appRootFromScript() {
+  const here = __dirname
+  const parent = dirname(here)
+  if (/app\.asar\.unpacked$/i.test(parent)) return dirname(dirname(parent))
+  return join(here, '..')
+}
+
+function releaseCacheFile() {
+  return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'pqTERM', 'release-check.json')
+}
+
+function readReleaseCache() {
+  try {
+    return JSON.parse(readFileSync(releaseCacheFile(), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function writeReleaseCache(row) {
+  try {
+    mkdirSync(dirname(releaseCacheFile()), { recursive: true })
+    writeFileSync(releaseCacheFile(), JSON.stringify(row))
+  } catch { /* cache jest opcjonalny */ }
+}
+
+function httpGet(url, depth = 0) {
+  return new Promise((ok, fail) => {
+    if (depth > 5) return fail(new Error('zbyt wiele przekierowań'))
+    const req = https.get(url, { headers: { 'user-agent': 'pqTERM-updater', accept: 'application/vnd.github+json' } }, (res) => {
+      const code = res.statusCode || 0
+      if (code >= 300 && code < 400 && res.headers.location) {
+        res.resume()
+        const next = new URL(res.headers.location, url).toString()
+        return ok(httpGet(next, depth + 1))
+      }
+      if (code !== 200) {
+        res.resume()
+        return fail(new Error(`HTTP ${code} — ${url}`))
+      }
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => ok(Buffer.concat(chunks)))
+    })
+    req.on('error', fail)
+    req.setTimeout(20000, () => req.destroy(new Error('timeout połączenia')))
+  })
+}
+
+function httpDownload(url, file, depth = 0) {
+  return new Promise((ok, fail) => {
+    if (depth > 5) return fail(new Error('zbyt wiele przekierowań'))
+    const req = https.get(url, { headers: { 'user-agent': 'pqTERM-updater' } }, (res) => {
+      const code = res.statusCode || 0
+      if (code >= 300 && code < 400 && res.headers.location) {
+        res.resume()
+        const next = new URL(res.headers.location, url).toString()
+        return ok(httpDownload(next, file, depth + 1))
+      }
+      if (code !== 200) {
+        res.resume()
+        return fail(new Error(`HTTP ${code} — ${url}`))
+      }
+      const out = createWriteStream(file)
+      res.pipe(out)
+      out.on('finish', () => out.close(() => ok(file)))
+      out.on('error', fail)
+    })
+    req.on('error', fail)
+    req.setTimeout(60000, () => req.destroy(new Error('timeout pobierania')))
+  })
+}
+
+async function latestRelease() {
+  const data = JSON.parse((await httpGet(RELEASES_API)).toString('utf8'))
+  const asset = setupAsset(data)
+  const version = asset?.version || String(data?.tag_name || '').replace(/^v/i, '')
+  return { asset, version }
+}
+
+async function releaseCheck() {
+  const version = readVersion(appRootFromScript())
+  const cache = readReleaseCache()
+  if (cache && Date.now() - Number(cache.at || 0) < CHECK_TTL_MS) {
+    return releaseNotice(version, String(cache.version || ''))
+  }
+  try {
+    const { version: remote } = await latestRelease()
+    if (remote) writeReleaseCache({ at: Date.now(), version: remote })
+    return releaseNotice(version, remote)
+  } catch {
+    return null
+  }
+}
+
+async function releaseUpdate() {
+  const root = appRootFromScript()
+  const version = readVersion(root)
+  if (pqtermRunning()) {
+    console.log('[pqterm] zamknij pqTERM i wpisz jeszcze raz: pqterm update')
+    return 2
+  }
+  console.log('[pqterm] sprawdzam wydania na GitHubie')
+  let release
+  try {
+    release = await latestRelease()
+  } catch (err) {
+    console.error(`[pqterm] ${err instanceof Error ? err.message : err}`)
+    return 1
+  }
+  if (!release.asset) {
+    console.error('[pqterm] najnowsze wydanie nie ma instalatora pqTERM-Setup-*.exe')
+    return 1
+  }
+  if (!versionNewer(release.asset.version, version)) {
+    console.log(`[pqterm] aktualne (${version || '?'})`)
+    return 0
+  }
+  const file = join(tmpdir(), release.asset.name)
+  console.log(`[pqterm] pobieram ${release.asset.name} (tu ${version || '?'}, na GitHubie ${release.asset.version})`)
+  try {
+    await httpDownload(release.asset.url, file)
+  } catch (err) {
+    console.error(`[pqterm] ${err instanceof Error ? err.message : err}`)
+    return 1
+  }
+  console.log('[pqterm] instaluję — chwilę to potrwa')
+  const r = spawnSync(file, ['/S', `/D=${root}`], { stdio: 'inherit', windowsHide: true })
+  try { unlinkSync(file) } catch { /* temp i tak sprzątnie system */ }
+  if (r.error) {
+    console.error(`[pqterm] ${r.error.message}`)
+    return 1
+  }
+  if (r.status) {
+    console.error(`[pqterm] instalator zakończył się kodem ${r.status}`)
+    return 1
+  }
+  writeReleaseCache({ at: Date.now(), version: release.asset.version })
+  console.log(`[pqterm] gotowe — uruchom pqTERM ${release.asset.version}`)
+  return 0
+}
+
 function git(cwd, args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true })
   if (r.error) throw r.error
@@ -131,11 +323,19 @@ function stableRoot(from) {
 }
 
 function readVersion(cwd) {
-  try {
-    return JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).version || ''
-  } catch {
-    return ''
+  // instalacja kliencka: package.json siedzi w asarze (i w kopii unpacked obok)
+  const tries = [
+    join(cwd, 'package.json'),
+    join(cwd, 'resources', 'app.asar.unpacked', 'package.json'),
+    join(cwd, 'resources', 'app', 'package.json')
+  ]
+  for (const file of tries) {
+    try {
+      const version = JSON.parse(readFileSync(file, 'utf8')).version
+      if (version) return version
+    } catch { /* następna ścieżka */ }
   }
+  return ''
 }
 
 function pendingFile() {
@@ -273,14 +473,13 @@ function ensureCmd() {
   try { stable = stableRoot(selfRoot) } catch { /* this folder is the install */ }
   const atStable = join(stable, 'scripts', 'pqterm-update.cjs')
   const script = existsSync(atStable) ? atStable : join(selfRoot, 'scripts', 'pqterm-update.cjs')
+  // Klient nie ma node'a — wtedy `pqterm` chodzi na własnym pqterm.exe (ELECTRON_RUN_AS_NODE).
   const node = findNode()
-  if (!node) {
-    process.stderr.write('[pqterm] brak node.exe w PATH — komenda pqterm nie została dodana\n')
-    return 0
-  }
+  const runAsNode = !node
+  const exe = node || process.execPath
   const bin = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'pqTERM', 'bin')
   mkdirSync(bin, { recursive: true })
-  writeFileSync(join(bin, 'pqterm.cmd'), shimBody(node, script))
+  writeFileSync(join(bin, 'pqterm.cmd'), shimBody(exe, script, runAsNode))
   try {
     const cur = readUserPath()
     const next = pathWithBin(cur, bin)
@@ -298,8 +497,13 @@ function followsGitHub(root) {
   return Boolean(mine && mine.action === 'ff')
 }
 
-function check() {
+async function check() {
   const root = join(__dirname, '..')
+  if (!isGitInstall(root)) {
+    // klient: brak repo → porównujemy wersję z najnowszym wydaniem na GitHubie
+    process.stdout.write(JSON.stringify({ notice: await releaseCheck() }) + '\n')
+    return 0
+  }
   let notice = null
   try {
     if (!followsGitHub(root)) throw new Error('skip')
@@ -355,8 +559,9 @@ function finishTree(dir, action, pending) {
   }
 }
 
-function update() {
+async function update() {
   const root = join(__dirname, '..')
+  if (!isGitInstall(root)) return releaseUpdate()
   let url
   try {
     url = git(root, ['remote', 'get-url', 'origin'])
@@ -477,7 +682,7 @@ function update() {
   return 0
 }
 
-function main() {
+async function main() {
   const arg = process.argv[2]
   if (arg === '--ensure-cmd') return ensureCmd()
   if (arg === '--check') return check()
@@ -500,7 +705,19 @@ module.exports = {
   formatPending,
   inTree,
   quoteForShell,
+  versionParts,
+  versionNewer,
+  setupAsset,
+  releaseNotice,
   PENDING_TEXT
 }
 
-if (require.main === module) process.exit(main())
+if (require.main === module) {
+  main().then(
+    (code) => process.exit(code),
+    (err) => {
+      console.error(`[pqterm] ${err instanceof Error ? err.message : err}`)
+      process.exit(1)
+    }
+  )
+}
