@@ -2081,3 +2081,41 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
 - **Znane ograniczenie:** po odinstalowaniu groka kafelek nie ma „Zainstaluj" —
   nadal brak zweryfikowanego instalatora (patrz audyt 2026-10-25). Reszta sześciu
   ma „Zainstaluj" z oficjalnego skryptu.
+
+## Instalator kliencki + `pqterm update` bez gita (2026-12-01, `dev`)
+
+- **Cel (zgłoszenie użytkownika):** brat ma zainstalować pqTERM „jak klient" —
+  jednym plikiem na C:, bez repo, bez `pqTERM-dev`/`pqTERM-test` — a `pqterm update`
+  musi działać zawsze, także na takiej instalacji.
+- **Problem:** updater był wyłącznie gitowy (`fetch` + ff-merge + `npm install`).
+  Spakowana aplikacja nie ma repo, więc `--check` połykał błąd i milczał, a `update`
+  kończył się „to nie jest kopia git".
+- **Fix** (`scripts/pqterm-update.cjs`): `isGitInstall()` rozdziela dwa tryby.
+  Instalacja kliencka: `--check` porównuje `package.json` z najnowszym wydaniem
+  (`api.github.com/.../releases/latest`, cache 6 h w `%LOCALAPPDATA%\pqTERM\release-check.json`),
+  `update` pobiera `pqTERM-Setup-<ver>.exe` (redirecty, 60 s timeout) i uruchamia
+  `/S /D=<katalog instalacji>`. Tryb gitowy bez zmian.
+- **Dostęp do skryptu w asarze:** `asarUnpack` dostaje `scripts/pqterm-update.cjs`
+  i `package.json`; `findUpdateScript()` preferuje `app.asar.unpacked`
+  (node nie czyta asara). Shim `pqterm.cmd` bez `node.exe` odpala własny
+  `pqterm.exe` z `ELECTRON_RUN_AS_NODE=1`.
+- **Instalator:** `nsis.artifactName = pqTERM-Setup-${version}.${ext}`, per-user,
+  `oneClick:false` (kreator + `/S /D=`).
+- **Dowód (spakowany build 1.9.3, katalog `C:\Users\pq\pqTERM-client-test`):**
+  `resources\app.asar.unpacked\{scripts\pqterm-update.cjs,package.json}` obecne;
+  aplikacja wstaje (4 procesy, okno `pqTERM`), `--ensure-cmd` pisze shim;
+  `--check` przy 1.9.3 → `{"notice":null}`, przy podmienionym 1.9.2 →
+  „Jest wersja 1.9.3 (tu 1.9.2)…"; `update` przy działającym pqTERM → exit 2
+  bez ruszania instalatora. Asset z release'a pobrany `curl`-em: 87 955 954 B,
+  sha256 zgodny z lokalnym.
+- **Bramki (dev i test):** `npm run test:unit` **268/268** (+4 nowe testy:
+  `versionNewer`, `setupAsset`, `releaseNotice`, shim bez node'a),
+  oba typechecki, `npm run check:version` OK (1.9.3; `indexmap@1.9.3`
+  dopisany do `STATIC_ALLOWED` po weryfikacji checksumy w crates.io).
+- **Wydanie:** https://github.com/xwaytheory/pqTERM/releases/tag/v1.9.3
+  (`pqTERM-Setup-1.9.3.exe`), tag `v1.9.3` na `2bfd1f9`.
+- **Znane ograniczenie:** instalator NSIS (electron-builder) **zabija uruchomiony
+  `pqterm.exe`** przed rozpakowaniem — test „na żywo" tylko przy zamkniętej
+  aplikacji. Dlatego pełny przebieg `update` → instalator nie został odpalony
+  na tej maszynie; zweryfikowane osobno: pobranie+hash, rozpakowany payload,
+  start aplikacji, decyzja `--check`, blokada przy działającym pqTERM.
