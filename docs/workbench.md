@@ -2257,3 +2257,17 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   przed startem. Przy okazji `window_close` w `cmd.rs` uruchamia `w.close()`
   w `async_runtime::spawn` zamiast synchronicznie w handlerze IPC (podejrzenie
   blokady zamykania okna krzyżykiem).
+
+## Przywracanie panelu przeglądarki po restarcie (2026-12-30, `dev`)
+
+- **Cel:** po ponownym uruchomieniu pqTERM panel wbudowanej przeglądarki ma być
+  otwarty z tą samą stroną, jeśli był otwarty przy zamknięciu.
+- **Zmiany (renderer, bez Rusta):** `DeckScreen.tsx` — `browserOpen` startuje z
+  `localStorage['pq-browser-open']`, a każda zmiana zapisuje stan.
+  `BrowserPanel.tsx` — `localStorage['pq-browser-url']` zapisuje ostatni dozwolony
+  URL (http/https/about:blank); przy starcie bez otwartej WebView2 panel
+  otwiera ją od razu z tym URL-em. Szerokość panelu już była w localStorage.
+- **Dowód:** `npm run typecheck` OK, `build-renderer` OK, `npm run test:unit`
+  119/119 (dev).
+- **Czego nie sprawdzono:** przywracania w działającej aplikacji (wymaga
+  zamknięcia pqTERM i startu przez `START-dev.cmd`).

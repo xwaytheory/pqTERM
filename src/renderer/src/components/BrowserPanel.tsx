@@ -27,8 +27,27 @@ function normalizeUrl(raw: string): string {
 }
 
 const BROWSER_W_KEY = 'pq-browser-width'
+const BROWSER_URL_KEY = 'pq-browser-url'
 const BROWSER_W_DEFAULT = 380
 const BROWSER_W_MIN = 300
+
+function loadBrowserUrl(): string {
+  try {
+    const raw = localStorage.getItem(BROWSER_URL_KEY) ?? ''
+    return /^(https?:|about:blank)/i.test(raw) ? raw : ''
+  } catch {
+    return ''
+  }
+}
+
+function saveBrowserUrl(url: string): void {
+  if (!/^(https?:|about:blank)/i.test(url)) return
+  try {
+    localStorage.setItem(BROWSER_URL_KEY, url)
+  } catch {
+    /* ignore unavailable localStorage */
+  }
+}
 
 function clampBrowserWidth(w: number): number {
   const max = Math.max(BROWSER_W_MIN, Math.floor(window.innerWidth * 0.45))
@@ -102,6 +121,7 @@ export default function BrowserPanel({
   const dockRef = useRef<HTMLDivElement>(null)
   const boundsRef = useRef<BrowserBounds | null>(null)
   const openedRef = useRef(false)
+  const restoreUrlRef = useRef<string | null>(null)
   const busyRef = useRef(false)
   const modalRef = useRef(modalOpen)
   modalRef.current = modalOpen
@@ -192,7 +212,15 @@ export default function BrowserPanel({
           setMode('external')
           modeRef.current = 'external'
         }
-        if (s.url && s.url !== 'about:blank') setUrl(s.url)
+        if (s.url && s.url !== 'about:blank') {
+          setUrl(s.url)
+        } else {
+          const saved = loadBrowserUrl()
+          if (saved) {
+            setUrl(saved)
+            restoreUrlRef.current = saved
+          }
+        }
         setInitDone(true)
       })
       .catch((e) => {
@@ -222,6 +250,10 @@ export default function BrowserPanel({
   }, [])
 
   useEffect(() => {
+    if (url.trim()) saveBrowserUrl(url.trim())
+  }, [url])
+
+  useEffect(() => {
     if (!initDone) return
     const el = dockRef.current
     if (!el) return
@@ -235,7 +267,9 @@ export default function BrowserPanel({
         return
       }
       openedRef.current = true
-      void openEmbedded(b)
+      const restoreUrl = restoreUrlRef.current ?? undefined
+      restoreUrlRef.current = null
+      void openEmbedded(b, restoreUrl)
     }
     const ro = new ResizeObserver(push)
     ro.observe(el)
