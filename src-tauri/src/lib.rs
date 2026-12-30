@@ -445,16 +445,27 @@ pub fn run() {
             boot(app_handle.clone());
             Ok(())
         })
+        .on_window_event(|_window, event| match event {
+            tauri::WindowEvent::CloseRequested { .. } => crate::cmd::close_log("WindowEvent: CloseRequested"),
+            tauri::WindowEvent::Destroyed => crate::cmd::close_log("WindowEvent: Destroyed"),
+            _ => {}
+        })
         .build(tauri::generate_context!())
         .expect("error while building pq tauri application");
 
-    app.run(|app, event| {
-        if let tauri::RunEvent::ExitRequested { .. } = event {
+    app.run(|app, event| match event {
+        tauri::RunEvent::ExitRequested { .. } => {
+            crate::cmd::close_log("RunEvent: ExitRequested start");
             if let Some(st) = app.try_state::<Pq>() {
                 let snap = st.state.lock().unwrap().clone();
+                crate::cmd::close_log("ExitRequested: state cloned");
                 pty::persist_sessions(&snap, &st.pty);
+                crate::cmd::close_log("ExitRequested: persist done");
                 st.pty.kill_all();
+                crate::cmd::close_log("ExitRequested: kill done");
             }
         }
+        tauri::RunEvent::Exit => crate::cmd::close_log("RunEvent: Exit"),
+        _ => {}
     });
 }

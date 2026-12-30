@@ -149,13 +149,27 @@ pub fn window_is_maximized(app: AppHandle) -> bool {
     app.get_webview_window("main").and_then(|w| w.is_maximized().ok()).unwrap_or(false)
 }
 
+/// Temporary diagnostics for the window-close path (profile/close-debug.log).
+pub fn close_log(msg: &str) {
+    use std::io::Write;
+    let path = pq_core::env::user_data_dir().join("close-debug.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 #[tauri::command]
 pub fn window_close(app: AppHandle) {
+    close_log("window_close: invoked");
     // Dispatch off the main thread: closing synchronously inside an IPC handler
     // can re-enter the event loop and leave the window open.
     tauri::async_runtime::spawn(async move {
         if let Some(w) = app.get_webview_window("main") {
-            let _ = w.close();
+            close_log("window_close: calling close()");
+            let res = w.close();
+            close_log(&format!("window_close: close() returned {res:?}"));
+        } else {
+            close_log("window_close: main window missing");
         }
     });
 }

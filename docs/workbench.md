@@ -2271,3 +2271,13 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   119/119 (dev).
 - **Czego nie sprawdzono:** przywracania w działającej aplikacji (wymaga
   zamknięcia pqTERM i startu przez `START-dev.cmd`).
+
+## Diagnostyka zamykania okna krzyżykiem (2026-12-30, `dev`)
+
+- Krzyżyk nadal nie zamyka okna po zmianie `window_close` na `spawn`. Dodane
+  tymczasowe logi do `%APPDATA%\pqTERM-*\close-debug.log`: `window_close`
+  (invoked / calling close / returned) oraz `WindowEvent::CloseRequested`,
+  `WindowEvent::Destroyed`, `RunEvent::ExitRequested` (start / state / persist /
+  kill) i `RunEvent::Exit`. Pozwolą wskazać, czy blokada jest w rendererze, w
+  zamknięciu okna, czy w sprzątaniu PTY.
+- `cargo check --bins --features tauri/custom-protocol` OK.
