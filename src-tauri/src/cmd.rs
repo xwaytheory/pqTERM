@@ -151,7 +151,13 @@ pub fn window_is_maximized(app: AppHandle) -> bool {
 
 #[tauri::command]
 pub fn window_close(app: AppHandle) {
-    let _ = app.get_webview_window("main").map(|w| w.close());
+    // Dispatch off the main thread: closing synchronously inside an IPC handler
+    // can re-enter the event loop and leave the window open.
+    tauri::async_runtime::spawn(async move {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.close();
+        }
+    });
 }
 
 #[tauri::command]

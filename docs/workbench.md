@@ -2251,3 +2251,9 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   `npm run test:unit` 119/119 (dev).
 - **Czego nie sprawdzono:** wyglądu i gestu przeciągania w uruchomionej aplikacji
   (działający `pq.exe` blokuje podmianę binarki; wymaga restartu `START-dev.cmd`).
+- **Pułapka startu (2026-12-30):** `START-dev.cmd` budował tylko wtedy, gdy
+  `pq.exe` nie istniał, więc restart nie wgrywał zmian renderera (Tauri embeds
+  `out/renderer` w binarce). Skrypt zawsze woła teraz `scripts/build-tauri.cjs`
+  przed startem. Przy okazji `window_close` w `cmd.rs` uruchamia `w.close()`
+  w `async_runtime::spawn` zamiast synchronicznie w handlerze IPC (podejrzenie
+  blokady zamykania okna krzyżykiem).
