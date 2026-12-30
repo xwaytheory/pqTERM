@@ -2213,3 +2213,41 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   (tag `v1.9.5` na `94c92ff`). Pobrany asset: sha256 `d72bb6ba…` zgodny
   z lokalnym, podpis `Valid`; `install.ps1` (raw `main`) wybiera 1.9.5
   i nie zostawia MOTW.
+
+## Cutover 100% Rust / Tauri 2 (2026-12-30, `dev`)
+
+- **Zadanie #10** na checkpoincie `2bb7096`: usunięta cała warstwa Electrona
+  (`src/main/`, `src/preload/`, `pq.vite.config.ts`, `scripts/pq.cjs`, `rebuild.cjs`,
+  `stamp-host.cjs`, `sign-app.cjs`; z `package.json` zniknęły Electron/node-pty/ws/rcedit
+  i `postinstall`; `package-lock.json` nie był regenerowany).
+- `PqAPI` i `window.pq` przeniesione do `src/shared/pqApi.ts` (bez importów Electrona).
+  Renderer czyta typ z `shared/pqApi`, a martwe gałęzie Electrona w `App`, `BrowserPanel`,
+  `TerminalPane`, `Sidebar`, `SettingsModal`, `ProvidersPanel`, `EngineSwitchMenu` i
+  `DeckScreen` usunięte.
+- Nowy `scripts/build-tauri.cjs`: buduje `out/renderer` + `out/phone` + `pq.exe`/`pqterm.exe`
+  (`cargo build --bins --features tauri/custom-protocol`, `--release` opcjonalnie) i sprawdza
+  obecność wszystkich czterech artefaktów. `START-dev.cmd` / `START-pr.cmd` startują `pq.exe`
+  zamiast `host/pqterm.exe` / `npm run dev`.
+- `pqterm.exe` beside `pq.exe`: `inject_bridge_env` stawia katalog `current_exe()` na początku
+  `PATH` (nawet gdy był dalej w PATH). `remote.rs` serwuje `out/phone` z resource
+  `_up_/out/phone` (fallback `ui`, `out/phone`).
+- Bramki: `check-version-sync` bez `stamp-host`, `verify-night.cmd` z `cargo test --workspace`,
+  `cargo test` (src-tauri), `cargo build --bins --features tauri/custom-protocol`, `test:unit`.
+  `engine-parity.test.ts` porównuje `ENGINE_ORDER` z `src/shared/types.ts` bezpośrednio z
+  `crates/pq-core/src/engines.rs` (przy okazji wyrównano kolejność `cursor` w TS do Rusta).
+
+## Panel przeglądarki — zmiana szerokości (2026-12-30, `dev`)
+
+- **Cel:** użytkownik może rozszerzać/zwężać wbudowany panel przeglądarki zamiast
+  stałych 380px.
+- **Zmiany:** `BrowserPanel.tsx` — stan `panelWidth` (localStorage `pq-browser-width`,
+  domyślnie 380, min 300, max 45% okna), uchwyt `browser-resize-handle` na lewej
+  krawędzi z pointer capture, zapis szerokości na `pointerup`, dwuklik resetuje do
+  380, `resize` okna dociąga szerokość do limitu. `styles.css` — `position: relative`
+  panelu, styl uchwytu (8px obszaru, 2px linia) i `body.browser-resizing`.
+  Natywna WebView2 podąża za zmianą przez istniejący ResizeObserver →
+  `browser_set_bounds`; Rust bez zmian.
+- **Dowód:** `npm run typecheck` OK, `node scripts/build-renderer.cjs build` OK,
+  `npm run test:unit` 119/119 (dev).
+- **Czego nie sprawdzono:** wyglądu i gestu przeciągania w uruchomionej aplikacji
+  (działający `pq.exe` blokuje podmianę binarki; wymaga restartu `START-dev.cmd`).

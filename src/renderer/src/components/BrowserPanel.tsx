@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent
+} from 'react'
 import type { AppSnapshot } from '../../../shared/types'
 import {
   browser,
-  isTauriHost,
   type BrowserApproval,
   type BrowserBounds,
   type BrowserCandidate,
@@ -18,6 +24,33 @@ function normalizeUrl(raw: string): string {
   if (!t) return ''
   if (/^(https?:|about:)/i.test(t)) return t
   return `https://${t}`
+}
+
+const BROWSER_W_KEY = 'pq-browser-width'
+const BROWSER_W_DEFAULT = 380
+const BROWSER_W_MIN = 300
+
+function clampBrowserWidth(w: number): number {
+  const max = Math.max(BROWSER_W_MIN, Math.floor(window.innerWidth * 0.45))
+  return Math.round(Math.min(max, Math.max(BROWSER_W_MIN, w)))
+}
+
+function loadBrowserWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(BROWSER_W_KEY))
+    if (Number.isFinite(raw) && raw > 0) return clampBrowserWidth(raw)
+  } catch {
+    /* ignore unavailable localStorage */
+  }
+  return clampBrowserWidth(BROWSER_W_DEFAULT)
+}
+
+function saveBrowserWidth(w: number): void {
+  try {
+    localStorage.setItem(BROWSER_W_KEY, String(Math.round(w)))
+  } catch {
+    /* ignore unavailable localStorage */
+  }
 }
 
 const QUICK_LINKS: { label: string; url: string }[] = [
@@ -63,7 +96,9 @@ export default function BrowserPanel({
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [initDone, setInitDone] = useState(false)
+  const [panelWidth, setPanelWidth] = useState(loadBrowserWidth)
 
+  const dragRef = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null)
   const dockRef = useRef<HTMLDivElement>(null)
   const boundsRef = useRef<BrowserBounds | null>(null)
   const openedRef = useRef(false)
@@ -79,7 +114,7 @@ export default function BrowserPanel({
   busyRef.current = busy
 
   const openEmbedded = useCallback(async (b: BrowserBounds | null, navigateUrl?: string) => {
-    if (!b || b.width < 2 || b.height < 2 || !isTauriHost()) return
+    if (!b || b.width < 2 || b.height < 2) return
     setBusy(true)
     setError('')
     try {
@@ -99,7 +134,54 @@ export default function BrowserPanel({
   }, [])
 
   useEffect(() => {
-    if (!isTauriHost()) return
+    const onWinResize = (): void => setPanelWidth((w) => clampBrowserWidth(w))
+    window.addEventListener('resize', onWinResize)
+    return () => window.removeEventListener('resize', onWinResize)
+  }, [])
+
+  function onResizePointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const asideWidth = dockRef.current?.parentElement?.getBoundingClientRect().width
+    dragRef.current = {
+      startX: e.clientX,
+      startWidth: Math.round(asideWidth || panelWidth),
+      pointerId: e.pointerId
+    }
+    document.body.classList.add('browser-resizing')
+  }
+
+  function onResizePointerMove(e: ReactPointerEvent<HTMLDivElement>): void {
+    const d = dragRef.current
+    if (!d || e.pointerId !== d.pointerId) return
+    setPanelWidth(clampBrowserWidth(d.startWidth + (d.startX - e.clientX)))
+  }
+
+  function onResizePointerUp(e: ReactPointerEvent<HTMLDivElement>): void {
+    const d = dragRef.current
+    if (!d || e.pointerId !== d.pointerId) return
+    dragRef.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    document.body.classList.remove('browser-resizing')
+    setPanelWidth((w) => {
+      const clamped = clampBrowserWidth(w)
+      saveBrowserWidth(clamped)
+      return clamped
+    })
+  }
+
+  function resetBrowserWidth(): void {
+    setPanelWidth(() => {
+      const w = clampBrowserWidth(BROWSER_W_DEFAULT)
+      saveBrowserWidth(w)
+      return w
+    })
+  }
+
+  useEffect(() => {
     let cancelled = false
     void browser
       .status()
@@ -140,7 +222,7 @@ export default function BrowserPanel({
   }, [])
 
   useEffect(() => {
-    if (!isTauriHost() || !initDone) return
+    if (!initDone) return
     const el = dockRef.current
     if (!el) return
     if (modeRef.current !== 'embedded') return
@@ -168,7 +250,6 @@ export default function BrowserPanel({
   // Native child HWND is always above DOM: hide it under any modal, in
   // external mode, or when the panel is collapsed.
   useEffect(() => {
-    if (!isTauriHost()) return
     const b = boundsRef.current
     if (modalOpen) {
       void browser.setVisible(false).catch(() => {})
@@ -314,7 +395,25 @@ export default function BrowserPanel({
   const profileDir = status?.profileDir ?? ''
 
   return (
-    <aside className="browser-panel" aria-label="Panel przeglądarki">
+    <aside
+      className="browser-panel"
+      style={{ width: `${panelWidth}px` }}
+      aria-label="Panel przeglądarki"
+    >
+      <div
+        className="browser-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Zmień szerokość panelu przeglądarki"
+        aria-valuemin={BROWSER_W_MIN}
+        aria-valuenow={panelWidth}
+        title="Przeciągnij, aby zmienić szerokość (dwuklik = reset)"
+        onPointerDown={onResizePointerDown}
+        onPointerMove={onResizePointerMove}
+        onPointerUp={onResizePointerUp}
+        onPointerCancel={onResizePointerUp}
+        onDoubleClick={resetBrowserWidth}
+      />
       <div className="browser-head">
         <span className="browser-title">Przeglądarka</span>
         <span className={`browser-state${connected ? ' on' : ''}`}>
@@ -542,7 +641,6 @@ export function BrowserApprovalBar({ snap }: { snap: AppSnapshot }) {
   const [left, setLeft] = useState(60)
 
   useEffect(() => {
-    if (!isTauriHost()) return
     return browser.onApproval((a) => {
       setApproval(a)
       setLeft(Math.max(1, Math.ceil((a.timeoutMs || 60000) / 1000)))
