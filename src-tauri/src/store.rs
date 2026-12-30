@@ -1,94 +1,52 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::engines::{default_provider, ENGINE_SPECS};
+use pq_core::engines::ENGINE_SPECS;
+
 use crate::env::{app_data_dir, home_dir};
-use crate::shared::{AppSnapshot, GoogleOAuthConfig, PaneState, ProviderInfo, Workspace};
+use crate::shared::{AppSnapshot, PaneState, Workspace};
 
 fn save_file() -> PathBuf {
     app_data_dir().join("pq-state.json")
 }
 
-fn load_file() -> PathBuf {
-    let dest = save_file();
-    if !dest.exists() {
-        let from_prod = home_dir().join("AppData").join("Roaming").join("pq").join("pq-state.json");
-        if from_prod.exists() {
-            if let Some(parent) = dest.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::copy(&from_prod, &dest);
-        }
-    }
-    if dest.exists() {
-        dest
-    } else if home_dir()
+/// Old `%APPDATA%\pq\pq-state.json` — READ-ONLY fallback only when the current
+/// `pqTERM-*` profile has no state file yet. Never copied, never written, and
+/// ignored completely once the profile file exists.
+fn legacy_file() -> PathBuf {
+    home_dir()
         .join("AppData")
         .join("Roaming")
         .join("pq")
         .join("pq-state.json")
-        .exists()
-    {
-        home_dir().join("AppData").join("Roaming").join("pq").join("pq-state.json")
-    } else {
+}
+
+fn load_file() -> PathBuf {
+    let dest = save_file();
+    if dest.exists() {
         dest
+    } else {
+        let legacy = legacy_file();
+        if legacy.exists() {
+            legacy
+        } else {
+            dest
+        }
     }
-}
-
-fn empty() -> AppSnapshot {
-    AppSnapshot {
-        user: None,
-        google: GoogleOAuthConfig { client_id: String::new(), client_secret: String::new() },
-        workspaces: Vec::new(),
-        active_workspace_id: None,
-        providers: ENGINE_SPECS.iter().map(default_provider).collect(),
-        sidebar_open: true,
-    }
-}
-
-fn merge_providers(saved: &[ProviderInfo]) -> Vec<ProviderInfo> {
-    let by_id: std::collections::HashMap<&str, &ProviderInfo> = saved
-        .iter()
-        .map(|p| (p.id.as_str(), p))
-        .collect();
-    ENGINE_SPECS
-        .iter()
-        .map(|spec| {
-            let base = default_provider(spec);
-            let Some(prev) = by_id.get(spec.id.as_str()).copied() else {
-                return base;
-            };
-            let models = spec
-                .models
-                .iter()
-                .map(|m| {
-                    let mut out = m.clone();
-                    if let Some(old) = prev.models.iter().find(|x| x.id == m.id) {
-                        out.enabled = old.enabled;
-                    }
-                    out
-                })
-                .collect();
-            ProviderInfo {
-                models,
-                enabled: prev.enabled,
-                installed: prev.installed,
-                detected_auth: prev.detected_auth,
-                matched_email: prev.matched_email.clone(),
-                resolved_path: prev.resolved_path.clone(),
-                ..base
-            }
-        })
-        .collect()
 }
 
 fn sanitize_pane(p: &PaneState) -> PaneState {
     let engine_name = p
         .engine
-        .and_then(|e| ENGINE_SPECS.iter().find(|s| s.id == e).map(|s| s.name.clone()))
+        .and_then(|e| {
+            ENGINE_SPECS
+                .iter()
+                .find(|s| s.id == e.as_str())
+                .map(|s| s.name.to_string())
+        })
         .unwrap_or_else(|| "idle".to_string());
     let keep = p.title_locked.unwrap_or(false)
-        && p.title.trim().len() > 0
+        && !p.title.trim().is_empty()
         && !crate::shared::looks_like_path_title(&p.title);
     PaneState {
         id: p.id.clone(),
@@ -97,15 +55,19 @@ fn sanitize_pane(p: &PaneState) -> PaneState {
         title_locked: Some(keep),
         model: p.model.clone(),
         session_handle: p.session_handle.clone(),
+        session_id: p.session_id.clone(),
+        parent_session_id: p.parent_session_id.clone(),
+        area: p.area,
+        mode: p.mode,
+        browser_access: p.browser_access,
     }
 }
 
 pub fn load_state() -> AppSnapshot {
     let raw = fs::read_to_string(load_file());
-    let parsed = match raw {
-        Ok(s) => serde_json::from_str::<AppSnapshot>(&s).ok(),
-        Err(_) => None,
-    };
+    let parsed = raw
+        .ok()
+        .and_then(|s| serde_json::from_str::<AppSnapshot>(&s).ok());
     match parsed {
         Some(mut parsed) => {
             let workspaces: Vec<Workspace> = parsed
@@ -123,33 +85,31 @@ pub fn load_state() -> AppSnapshot {
                 })
                 .collect();
             parsed.workspaces = workspaces;
-            parsed.google = GoogleOAuthConfig {
-                client_id: parsed.google.client_id,
-                client_secret: parsed.google.client_secret,
-            };
-            parsed.providers = merge_providers(&parsed.providers);
+            parsed.providers = pq_core::engines::merge_providers(Some(&parsed.providers));
             parsed
         }
-        None => empty(),
+        None => pq_core::store::empty_snapshot(),
     }
 }
 
-pub fn save_state(state: &AppSnapshot) {
+/// Always writes the current `pqTERM-*` profile file (never the legacy `pq` one).
+/// Errors are returned so callers can log or propagate them (never swallowed).
+pub fn save_state(state: &AppSnapshot) -> Result<(), String> {
     let file = save_file();
     if let Some(parent) = file.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = fs::write(file, json);
-    }
+    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    fs::write(&file, json).map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// True when the current profile has its own state file (legacy file does not count).
 pub fn exists_state() -> bool {
-    load_file().exists()
+    save_file().exists()
 }
 
 #[allow(dead_code)]
 pub fn touch_workspace(mut ws: Workspace) -> Workspace {
-    ws.touch();
+    pq_core::store::touch_workspace(&mut ws);
     ws
 }

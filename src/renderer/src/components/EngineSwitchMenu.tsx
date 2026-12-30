@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { isRawShell, type EngineId, type ProviderInfo } from '../../../shared/types'
 import { canSwitchWithContext, switchTargets } from '../../../shared/engineSwitch'
+import { isTauriHost } from '../lib/tauriBridge'
 import EngineMark from './EngineMark'
 
 /**
@@ -36,10 +37,13 @@ export default function EngineSwitchMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
-  // a readable engine without a bound handle cannot produce a checkpoint; do
-  // not preselect a mode that main will refuse after the menu closes
-  const canContext =
-    canSwitchWithContext(current) && (current === 'codebuddy' || hasHandle)
+  // Electron: a readable engine without a bound handle cannot produce a
+  // checkpoint. Tauri Session Hub keeps live `pty_fallback` history for every
+  // AI engine, so any AI source can hand off context — raw shells cannot.
+  const tauri = isTauriHost()
+  const canContext = tauri
+    ? current !== null && !isRawShell(current)
+    : canSwitchWithContext(current) && (current === 'codebuddy' || hasHandle)
   // continuity is the reason people switch mid-task: default to it when the
   // source transcript is readable, and let the clean swap be the explicit choice
   const [withContext, setWithContext] = useState(canContext)
@@ -152,7 +156,9 @@ export default function EngineSwitchMenu({
       </div>
       <div className="engine-menu-hint">
         {withContext && canContext
-          ? 'OpenCode: tekst rozmowy; inne CLI: checkpoint + seed. Proces zostanie zatrzymany.'
+          ? tauri
+            ? 'ta sama sesja (thread_id): natywny import dla opencode/omp/codebuddy/grok, pozostałe CLI: checkpoint + plan. Proces zostanie zatrzymany.'
+            : 'OpenCode: tekst rozmowy; inne CLI: checkpoint + seed. Proces zostanie zatrzymany.'
           : 'czysta sesja — nowa rozmowa w tym katalogu; bieżący proces CLI zostanie zatrzymany'}
       </div>
       {items.length === 0 ? <div className="engine-menu-empty">brak innych silników</div> : null}

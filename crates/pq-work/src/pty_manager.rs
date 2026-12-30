@@ -999,7 +999,8 @@ mod tests {
         assert_eq!(get("TERM_PROGRAM"), "pq");
         assert_eq!(get("PQ"), "1");
         assert_eq!(get("PWD"), r"C:\proj");
-        assert_eq!(get("GROK_FOLDER_TRUST"), "0");
+        // Electron yoloEnv sets nothing for grok — only hermes gets HERMES_ACCEPT_HOOKS.
+        assert!(!env.iter().any(|(k, _)| k == "GROK_FOLDER_TRUST"));
         assert_eq!(get("PQ_SLOT"), "2");
         assert!(!env.iter().any(|(k, _)| k.starts_with("ELECTRON_")));
         let path = get("PATH");

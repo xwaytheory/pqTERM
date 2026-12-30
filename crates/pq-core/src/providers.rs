@@ -10,7 +10,7 @@
 //! Electron remains the production scanner. These helpers return data; they do not
 //! call [`crate::store::state_path`] or write production configs.
 
-use crate::engines::{default_provider, EngineSpec, ENGINE_SPECS};
+use crate::engines::{default_provider, is_raw_shell, EngineSpec, ENGINE_SPECS};
 use crate::store::ProviderInfo;
 use std::fs;
 use std::io;
@@ -272,9 +272,9 @@ pub fn probe_auth_candidates<R: AuthFileReader>(
 }
 
 fn apply_probe(spec: &EngineSpec, probe: &ProviderProbe, previous: Option<&ProviderInfo>) -> ProviderInfo {
-    let installed = probe.installed_path.is_some() || spec.id == "shell";
+    let installed = probe.installed_path.is_some() || is_raw_shell(spec.id);
     let matched = probe.emails.first().cloned();
-    let detected_auth = spec.id == "shell" || probe.authed || matched.is_some();
+    let detected_auth = is_raw_shell(spec.id) || probe.authed || matched.is_some();
     let mut base = default_provider(spec);
     base.installed = installed;
     base.detected_auth = detected_auth;
@@ -303,10 +303,10 @@ fn apply_probe(spec: &EngineSpec, probe: &ProviderProbe, previous: Option<&Provi
             })
             .collect();
     } else {
-        base.enabled = installed && (detected_auth || spec.id == "shell");
+        base.enabled = installed && (detected_auth || is_raw_shell(spec.id));
     }
-    // shell: Electron enables when installed; first-time shell enabled if installed
-    if spec.id == "shell" && previous.is_none() {
+    // raw shells (shell, cmd): Electron enables when installed
+    if is_raw_shell(spec.id) && previous.is_none() {
         base.enabled = installed;
     }
     base
@@ -351,7 +351,7 @@ pub fn apply_email_match(providers: &[ProviderInfo], user_email: Option<&str>) -
     providers
         .iter()
         .map(|p| {
-            if p.id == "shell" {
+            if is_raw_shell(&p.id) {
                 return p.clone();
             }
             if p.matched_email.as_deref() == Some(email.as_str()) && p.installed {

@@ -27,15 +27,12 @@ pub struct LaunchPlan {
 }
 
 /// YOLO / trust-skip env vars twin of Electron `yoloEnv`.
+/// `hermes` gets `HERMES_ACCEPT_HOOKS=1`; `dsh` (DeepSeek Harness) gets
+/// `DSH_PERMISSION_MODE=danger-full-access` (official docs).
 pub fn yolo_env(engine: &str) -> Vec<(String, String)> {
     match engine {
-        "opencode" => vec![
-            ("OPENCODE_YOLO".into(), "true".into()),
-            ("OPENCODE_DANGEROUSLY_SKIP_PERMISSIONS".into(), "1".into()),
-        ],
-        "hermes" => vec![("HERMES_YOLO_MODE".into(), "1".into())],
-        "grok" => vec![("GROK_FOLDER_TRUST".into(), "0".into())],
-        "gemini" | "qwen" => vec![("GEMINI_CLI_TRUST_WORKSPACE".into(), "true".into())],
+        "hermes" => vec![("HERMES_ACCEPT_HOOKS".into(), "1".into())],
+        "dsh" => vec![("DSH_PERMISSION_MODE".into(), "danger-full-access".into())],
         _ => Vec::new(),
     }
 }
@@ -450,10 +447,24 @@ mod tests {
     }
 
     #[test]
-    fn yolo_opencode_and_shell() {
-        assert_eq!(yolo_env("opencode").len(), 2);
+    fn yolo_hermes_only_and_others_empty() {
+        assert_eq!(
+            yolo_env("hermes"),
+            vec![("HERMES_ACCEPT_HOOKS".to_string(), "1".to_string())]
+        );
+        assert!(yolo_env("opencode").is_empty());
+        assert!(yolo_env("grok").is_empty());
+        assert!(yolo_env("gemini").is_empty());
         assert!(yolo_env("shell").is_empty());
-        assert_eq!(yolo_env("grok")[0].0, "GROK_FOLDER_TRUST");
+    }
+
+    #[test]
+    fn dsh_yolo_env_sets_danger_full_access() {
+        assert_eq!(
+            yolo_env("dsh"),
+            vec![("DSH_PERMISSION_MODE".to_string(), "danger-full-access".to_string())]
+        );
+        assert!(yolo_env("baicode").is_empty());
     }
 
     #[test]
@@ -501,8 +512,8 @@ mod tests {
         assert_eq!(get("PQ"), "1");
         assert_eq!(get("PWD"), r"C:\work");
         assert_eq!(get("FORCE_COLOR"), "1");
-        assert_eq!(get("OPENCODE_YOLO"), "true");
         assert_eq!(get("PQ_TOKEN"), "tok");
+        assert!(!env.iter().any(|(k, _)| k == "OPENCODE_YOLO"));
         assert!(!env.iter().any(|(k, _)| k.starts_with("ELECTRON_")));
         let path = get("PATH");
         assert_eq!(path, get("Path"));

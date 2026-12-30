@@ -19,7 +19,9 @@ import TerminalPane from '../components/TerminalPane'
 import ErrorBoundary from '../components/ErrorBoundary'
 import NewWorkspaceModal from '../components/NewWorkspaceModal'
 import SettingsModal from '../components/SettingsModal'
+import BrowserPanel, { BrowserApprovalBar } from '../components/BrowserPanel'
 import { formatDroppedPaths, pathShellForPane, pickDropTarget } from '../lib/dropPaths'
+import { isTauriHost } from '../lib/tauriBridge'
 
 interface Hover {
   zone: SnapZone | null
@@ -73,6 +75,8 @@ const NO_HOVER: Hover = { zone: null, zoneStyle: null, paneId: null, haloStyle: 
 
 export default function DeckScreen({ snap }: { snap: AppSnapshot }) {
   const [modal, setModal] = useState<'new' | 'edit' | 'settings' | null>(null)
+  const [browserOpen, setBrowserOpen] = useState(false)
+  const tauri = isTauriHost()
   const [editWsId, setEditWsId] = useState<string | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
   const [renameNonce, setRenameNonce] = useState(0)
@@ -660,6 +664,16 @@ export default function DeckScreen({ snap }: { snap: AppSnapshot }) {
           <button className="dockbtn" title="nowy workspace" onClick={() => setModal('new')}>
             +
           </button>
+          {tauri ? (
+            <button
+              className={browserOpen ? 'dockbtn on' : 'dockbtn'}
+              title="panel przeglądarki (WebView2 / zewnętrzna CDP)"
+              aria-label="Panel przeglądarki"
+              onClick={() => setBrowserOpen((v) => !v)}
+            >
+              ◫
+            </button>
+          ) : null}
           {/* one gear for the whole app: look, terminal, notifications, engines, phone */}
           <button
             className="dockbtn"
@@ -858,7 +872,15 @@ export default function DeckScreen({ snap }: { snap: AppSnapshot }) {
             </div>
           )}
         </main>
+        {tauri && browserOpen ? (
+          <BrowserPanel
+            modalOpen={modal !== null}
+            zoom={snap.ui?.zoom ?? 1}
+            onClose={() => setBrowserOpen(false)}
+          />
+        ) : null}
       </div>
+      {tauri ? <BrowserApprovalBar snap={snap} /> : null}
       {/* The old status footer is gone; only real trouble surfaces, as a floating
           line that stays out of the way of the grid. */}
       {limitNote ? (

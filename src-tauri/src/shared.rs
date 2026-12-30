@@ -1,87 +1,18 @@
-use serde::{Deserialize, Serialize};
+//! Wire types for the Tauri shell — re-exported from `pq_core` (single source of
+//! truth, 1:1 with `src/shared/types.ts`). Only Tauri-specific helpers stay here.
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum EngineId {
-    Grok,
-    Omp,
-    Hermes,
-    Opencode,
-    Codex,
-    Claude,
-    Qwen,
-    Dsh,
-    Gemini,
-    Crush,
-    Aider,
-    Copilot,
-    Shell,
-}
+pub use pq_core::engines::{is_raw_shell, EngineId, ENGINE_ORDER};
+pub use pq_core::remote::{RemoteInfo, TunnelState};
+pub use pq_core::store::{
+    AgentMode, AppSnapshot, Area, AuthProvider, BrowserAccess, EngineAction, GoogleOAuthConfig,
+    ModelChoice, NotificationSettings, PaneState, ProviderInfo, UiSettings, UserSession, Workspace,
+    LAYOUTS, MAX_PANES,
+};
+pub use pq_core::sync::SyncEvent;
 
-impl EngineId {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            EngineId::Grok => "grok",
-            EngineId::Omp => "omp",
-            EngineId::Hermes => "hermes",
-            EngineId::Opencode => "opencode",
-            EngineId::Codex => "codex",
-            EngineId::Claude => "claude",
-            EngineId::Qwen => "qwen",
-            EngineId::Dsh => "dsh",
-            EngineId::Gemini => "gemini",
-            EngineId::Crush => "crush",
-            EngineId::Aider => "aider",
-            EngineId::Copilot => "copilot",
-            EngineId::Shell => "shell",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<EngineId> {
-        Some(match raw.trim().to_lowercase().as_str() {
-            "grok" => EngineId::Grok,
-            "omp" => EngineId::Omp,
-            "hermes" => EngineId::Hermes,
-            "opencode" => EngineId::Opencode,
-            "codex" => EngineId::Codex,
-            "claude" => EngineId::Claude,
-            "qwen" => EngineId::Qwen,
-            "dsh" => EngineId::Dsh,
-            "gemini" => EngineId::Gemini,
-            "crush" => EngineId::Crush,
-            "aider" => EngineId::Aider,
-            "copilot" => EngineId::Copilot,
-            "shell" => EngineId::Shell,
-            _ => return None,
-        })
-    }
-}
-
-pub const ENGINE_ORDER: &[EngineId] = &[
-    EngineId::Grok,
-    EngineId::Omp,
-    EngineId::Hermes,
-    EngineId::Opencode,
-    EngineId::Codex,
-    EngineId::Claude,
-    EngineId::Qwen,
-    EngineId::Dsh,
-    EngineId::Gemini,
-    EngineId::Crush,
-    EngineId::Aider,
-    EngineId::Copilot,
-    EngineId::Shell,
-];
-
-impl std::fmt::Display for EngineId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
-}
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub type LayoutId = u8;
-
-pub const LAYOUTS: &[LayoutId] = &[1, 2, 3, 4, 6, 9];
 
 pub fn layout_valid(l: LayoutId) -> bool {
     LAYOUTS.contains(&l)
@@ -89,96 +20,6 @@ pub fn layout_valid(l: LayoutId) -> bool {
 
 pub fn pane_count(l: LayoutId) -> usize {
     l as usize
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum AuthProvider {
-    Google,
-    Local,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct UserSession {
-    pub email: String,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub picture: Option<String>,
-    pub provider: AuthProvider,
-    pub signed_in_at: i64,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelChoice {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-}
-
-impl ModelChoice {
-    pub fn new(id: &str, name: &str) -> ModelChoice {
-        ModelChoice {
-            id: id.to_string(),
-            name: name.to_string(),
-            enabled: true,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderInfo {
-    pub id: EngineId,
-    pub name: String,
-    pub vendor: String,
-    pub command: String,
-    pub args: Vec<String>,
-    pub color: String,
-    pub installed: bool,
-    pub detected_auth: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub matched_email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolved_path: Option<String>,
-    pub enabled: bool,
-    pub models: Vec<ModelChoice>,
-    pub hint: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PaneState {
-    pub id: String,
-    pub engine: Option<EngineId>,
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title_locked: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_handle: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Workspace {
-    pub id: String,
-    pub title: String,
-    pub cwd: String,
-    pub layout: LayoutId,
-    pub panes: Vec<PaneState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub zoomed_pane_id: Option<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-impl Workspace {
-    pub fn touch(&mut self) {
-        self.updated_at = millis()
-    }
 }
 
 pub fn clip_title(raw: &str, max: usize) -> String {
@@ -243,54 +84,30 @@ pub fn looks_like_path_title(title: &str) -> bool {
     false
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// Distinguish a missing field (`None`) from an explicit JSON `null` (`Some(None)`).
+pub fn double_option<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(de).map(Some)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PanePatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
     pub engine: Option<Option<EngineId>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_locked: Option<bool>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct GoogleOAuthConfig {
-    pub client_id: String,
-    pub client_secret: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct AppSnapshot {
-    pub user: Option<UserSession>,
-    pub google: GoogleOAuthConfig,
-    pub workspaces: Vec<Workspace>,
-    pub active_workspace_id: Option<String>,
-    pub providers: Vec<ProviderInfo>,
-    pub sidebar_open: bool,
-}
-
-impl AppSnapshot {
-    pub fn active_ws(&self) -> Option<&Workspace> {
-        self.workspaces
-            .iter()
-            .find(|w| Some(w.id.as_str()) == self.active_workspace_id.as_deref())
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncEvent {
-    pub running: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub current: Option<String>,
-    pub line: String,
-    pub done: usize,
-    pub total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AgentMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_access: Option<BrowserAccess>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -328,41 +145,6 @@ pub struct BoardSnapshot {
     pub panes: Vec<BoardPane>,
     pub git: Vec<String>,
     pub notes: Vec<BoardNote>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteInfo {
-    pub enabled: bool,
-    pub pin: String,
-    pub port: u16,
-    pub urls: Vec<String>,
-    pub wan_url: Option<String>,
-    pub tunnel: TunnelStatus,
-    pub tunnel_error: String,
-    pub clients: usize,
-}
-
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
-#[serde(rename_all = "camelCase")]
-pub enum TunnelStatus {
-    Off,
-    LocalOnly,
-    Tunneled { name: String, addr: String, online_at: i64 },
-    Restarting,
-    Disabled,
-}
-
-impl TunnelStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            TunnelStatus::Off => "off",
-            TunnelStatus::LocalOnly => "local",
-            TunnelStatus::Tunneled { .. } => "tunneled",
-            TunnelStatus::Restarting => "restarting",
-            TunnelStatus::Disabled => "disabled",
-        }
-    }
 }
 
 pub fn board_relation() -> BoardRelation {

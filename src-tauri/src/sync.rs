@@ -7,9 +7,11 @@ use tauri::{AppHandle, Emitter};
 use crate::shared::new_id;
 use crate::usage::UsageManager;
 
+/// Internal relay envelope (NOT the UI progress event, which is
+/// `pq_core::sync::SyncEvent` = `{ running, current?, line, done, total }`).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct SyncEvent {
+pub struct RelaySyncEvent {
     pub kind: String,
     pub payload: serde_json::Value,
 }
@@ -116,7 +118,7 @@ impl SyncManager {
                     .unwrap_or("")
                     .to_string();
                 self.tick(pid, &cmd, usage, now);
-                let ev = SyncEvent {
+                let ev = RelaySyncEvent {
                     kind: kind.to_string(),
                     payload,
                 };
@@ -130,7 +132,7 @@ impl SyncManager {
 
     /// renderer-side file ops that should reach the relay device
     pub fn file_event(&self, kind: &str, file: &str, content: Option<&str>) {
-        let ev = SyncEvent {
+        let ev = RelaySyncEvent {
             kind: format!("file:{kind}"),
             payload: serde_json::json!({ "file": file, "content": content }),
         };
@@ -139,8 +141,9 @@ impl SyncManager {
         }
     }
 
-    /// locally echo a sync event to the renderer (e.g. presence)
-    pub fn emit(&self, ev: SyncEvent) {
-        let _ = self.app.emit("sync:event", serde_json::to_string(&ev).unwrap_or_default());
+    /// locally echo a relay event to the renderer (e.g. presence). Emitted as
+    /// `relay:event` so it never collides with TS `sync:event` progress events.
+    pub fn emit(&self, ev: RelaySyncEvent) {
+        let _ = self.app.emit("relay:event", ev);
     }
 }

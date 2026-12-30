@@ -9,7 +9,7 @@ use regex::Regex;
 use crate::engines::{default_provider, EngineSpec, ENGINE_SPECS};
 use crate::env::home_dir;
 use crate::resolve::known_launch;
-use crate::shared::{EngineId, ProviderInfo};
+use crate::shared::{is_raw_shell, EngineId, ModelChoice, ProviderInfo};
 
 fn expand(p: &str) -> String {
     let home = home_dir().to_string_lossy().to_string();
@@ -22,7 +22,7 @@ fn expand(p: &str) -> String {
         .replace("%LOCALAPPDATA%", &localappdata)
 }
 
-fn which(bin: &str, extra_dirs: &[String]) -> Option<String> {
+fn which(bin: &str, extra_dirs: &[&str]) -> Option<String> {
     let path_env = env::var("PATH").or_else(|_| env::var("Path")).unwrap_or_default();
     let mut dirs: Vec<PathBuf> = extra_dirs
         .iter()
@@ -252,15 +252,42 @@ fn probe_omp() -> Probe {
     Probe { files, emails, authed }
 }
 
+fn generic_probe() -> Probe {
+    // TS probeFor default: no specific auth files, treat as authed
+    Probe { authed: true, ..Default::default() }
+}
+
 fn probe_for(spec: &EngineSpec) -> Probe {
-    match spec.id {
-        EngineId::Grok => probe_grok(),
-        EngineId::Claude => probe_claude(),
-        EngineId::Opencode => probe_opencode(),
-        EngineId::Hermes => probe_hermes(),
-        EngineId::Codex => probe_codex(),
-        EngineId::Omp => probe_omp(),
-        _ => Probe { authed: true, ..Default::default() },
+    match EngineId::parse(spec.id) {
+        Some(EngineId::Grok) => probe_grok(),
+        Some(EngineId::Claude) => probe_claude(),
+        Some(EngineId::Opencode) => probe_opencode(),
+        Some(EngineId::Hermes) => probe_hermes(),
+        Some(EngineId::Codex) => probe_codex(),
+        Some(EngineId::Omp) => probe_omp(),
+        Some(
+            EngineId::Pi
+            | EngineId::Qwen
+            | EngineId::Dsh
+            | EngineId::Gemini
+            | EngineId::Crush
+            | EngineId::Aider
+            | EngineId::Copilot
+            | EngineId::Antigravity
+            | EngineId::Zcode
+            | EngineId::Ori
+            | EngineId::Freebuff
+            | EngineId::Kimi
+            | EngineId::Cline
+            | EngineId::Qoder
+            | EngineId::Baicode
+            | EngineId::Cursor
+            | EngineId::Kilocode
+            | EngineId::Codebuddy
+            | EngineId::Shell
+            | EngineId::Cmd,
+        )
+        | None => generic_probe(),
     }
 }
 
@@ -277,15 +304,18 @@ pub fn scan_providers(user_email: Option<&str>, previous: &[ProviderInfo]) -> Ve
                 .iter()
                 .filter_map(|b| which(b, &spec.extra_path_dirs))
                 .next()
-                .or_else(|| known_launch(spec.id, &[]).map(|lt| lt.spawn_file));
+                .or_else(|| {
+                    EngineId::parse(spec.id)
+                        .and_then(|id| known_launch(id, &[]).map(|lt| lt.spawn_file))
+                });
             let probe = probe_for(spec);
-            let installed = resolved.is_some() || spec.id == EngineId::Shell;
+            let installed = resolved.is_some() || is_raw_shell(spec.id);
             let matched = match &email {
                 Some(e) => probe.emails.iter().find(|x| *x == e).cloned(),
                 None => probe.emails.first().cloned(),
             };
-            let detected_auth = spec.id == EngineId::Shell || probe.authed || matched.is_some();
-            let old = prev.get(spec.id.as_str()).copied();
+            let detected_auth = is_raw_shell(spec.id) || probe.authed || matched.is_some();
+            let old = prev.get(spec.id).copied();
             let mut base = default_provider(spec);
             base.installed = installed;
             base.detected_auth = detected_auth;
@@ -299,9 +329,13 @@ pub fn scan_providers(user_email: Option<&str>, previous: &[ProviderInfo]) -> Ve
                 base.models = spec
                     .models
                     .iter()
-                    .map(|m| {
-                        let mut out = m.clone();
-                        if let Some(om) = old.models.iter().find(|x| x.id == m.id) {
+                    .map(|(id, name)| {
+                        let mut out = ModelChoice {
+                            id: (*id).to_string(),
+                            name: (*name).to_string(),
+                            enabled: true,
+                        };
+                        if let Some(om) = old.models.iter().find(|x| x.id == *id) {
                             out.enabled = om.enabled;
                         }
                         out
@@ -309,7 +343,7 @@ pub fn scan_providers(user_email: Option<&str>, previous: &[ProviderInfo]) -> Ve
                     .collect();
             } else {
                 // first-time: auto-enable when installed AND (auth detected OR matched)
-                base.enabled = installed && (detected_auth || spec.id == EngineId::Shell);
+                base.enabled = installed && (detected_auth || is_raw_shell(spec.id));
             }
             base
         })
@@ -323,7 +357,7 @@ pub fn apply_email_match(providers: Vec<ProviderInfo>, user_email: Option<&str>)
     providers
         .into_iter()
         .map(|mut p| {
-            if p.id == EngineId::Shell {
+            if is_raw_shell(&p.id) {
                 return p;
             }
             let m = p.matched_email.as_deref().map(|x| x.to_lowercase()) == Some(email.clone());

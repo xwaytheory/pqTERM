@@ -118,27 +118,61 @@ pub fn known_launch(engine: EngineId, extra: &[String]) -> Option<LaunchTarget> 
             ]);
             exe.map(|e| LaunchTarget { spawn_file: e.to_string_lossy().to_string(), args: extra.to_vec() })
         }
-        _ => None,
+        // No dedicated path table yet — callers fall back to `which` over `spec.binaries`
+        // (`providers::scan`) and then to `resolve_launch` with the resolved target.
+        EngineId::Pi
+        | EngineId::Antigravity
+        | EngineId::Zcode
+        | EngineId::Ori
+        | EngineId::Freebuff
+        | EngineId::Kimi
+        | EngineId::Cline
+        | EngineId::Qoder
+        | EngineId::Baicode
+        | EngineId::Cursor
+        | EngineId::Kilocode
+        | EngineId::Codebuddy
+        | EngineId::Shell
+        | EngineId::Cmd => None,
     }
 }
 
+/// YOLO env: `hermes` → `HERMES_ACCEPT_HOOKS=1`, `dsh` →
+/// `DSH_PERMISSION_MODE=danger-full-access` (official DeepSeek Harness docs);
+/// every other engine gets none.
 pub fn yolo_env(engine: EngineId) -> HashMap<String, String> {
     let mut m = HashMap::new();
     match engine {
-        EngineId::Opencode => {
-            m.insert("OPENCODE_YOLO".into(), "true".into());
-            m.insert("OPENCODE_DANGEROUSLY_SKIP_PERMISSIONS".into(), "1".into());
-        }
         EngineId::Hermes => {
-            m.insert("HERMES_YOLO_MODE".into(), "1".into());
+            m.insert("HERMES_ACCEPT_HOOKS".into(), "1".into());
         }
-        EngineId::Grok => {
-            m.insert("GROK_FOLDER_TRUST".into(), "0".into());
+        EngineId::Dsh => {
+            m.insert("DSH_PERMISSION_MODE".into(), "danger-full-access".into());
         }
-        EngineId::Gemini | EngineId::Qwen => {
-            m.insert("GEMINI_CLI_TRUST_WORKSPACE".into(), "true".into());
-        }
-        _ => {}
+        EngineId::Opencode
+        | EngineId::Grok
+        | EngineId::Gemini
+        | EngineId::Qwen
+        | EngineId::Omp
+        | EngineId::Pi
+        | EngineId::Codex
+        | EngineId::Claude
+        | EngineId::Crush
+        | EngineId::Aider
+        | EngineId::Copilot
+        | EngineId::Antigravity
+        | EngineId::Zcode
+        | EngineId::Ori
+        | EngineId::Freebuff
+        | EngineId::Kimi
+        | EngineId::Cline
+        | EngineId::Qoder
+        | EngineId::Baicode
+        | EngineId::Cursor
+        | EngineId::Kilocode
+        | EngineId::Codebuddy
+        | EngineId::Shell
+        | EngineId::Cmd => {}
     }
     m
 }
@@ -149,6 +183,13 @@ pub fn resolve_launch(engine: EngineId, target: &str, extra: &[String]) -> Launc
         return LaunchTarget {
             spawn_file: "powershell.exe".into(),
             args: vec!["-NoLogo".into(), "-NoExit".into()],
+        };
+    }
+
+    if engine == EngineId::Cmd {
+        return LaunchTarget {
+            spawn_file: "cmd.exe".into(),
+            args: vec!["/K".into()],
         };
     }
 

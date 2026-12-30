@@ -103,6 +103,12 @@ export interface ProviderInfo {
   hint: string
 }
 
+/** Agent permission mode per pane — `PQ_AGENT_MODE`, default `build` (pq-core `AgentMode`). */
+export type AgentMode = 'plan' | 'build'
+
+/** Built-in browser permission per pane — default `off` (pq-core `BrowserAccess`). */
+export type BrowserAccess = 'off' | 'read-only' | 'full' | 'ask'
+
 export interface PaneState {
   id: string
   engine: EngineId | null
@@ -118,6 +124,10 @@ export interface PaneState {
   parentSessionId?: string
   /** normalized rectangle [0..1] this pane occupies in the workspace grid. */
   area?: PaneArea
+  /** agent permission mode; absent = `build` (pq-core `AgentMode` default). */
+  mode?: AgentMode
+  /** built-in browser access; absent = `off` (pq-core `BrowserAccess` default). */
+  browserAccess?: BrowserAccess
 }
 
 /** Normalized rectangle (unit space 0..1) of a pane in the workspace grid. */
@@ -252,6 +262,10 @@ export const FONT_STACKS: Record<FontId, string> = {
   ibmplex: 'IBM Plex Mono, Cascadia Mono, Consolas, monospace'
 }
 
+/** Keyboard shortcut toggling Build ↔ Plan for the focused terminal pane. */
+export type ModeShortcut = 'alt-p' | 'ctrl-dot' | 'shift-tab'
+export const MODE_SHORTCUTS: readonly ModeShortcut[] = ['alt-p', 'ctrl-dot', 'shift-tab']
+
 /** Whole-app settings, persisted as `state.ui` in pq-state.json. */
 export interface UiSettings {
   accent: AccentId
@@ -266,6 +280,10 @@ export interface UiSettings {
   zoom: number
   /** SPAWN ENGINE favourites, in the order the user starred them. */
   favoriteEngines: EngineId[]
+  /** shortcut toggling Plan/Build (`alt-p` default); absent = `alt-p` */
+  modeShortcut?: ModeShortcut
+  /** optional custom plan directory; absent/null/empty = `<project>/.pq/plans` */
+  planDir?: string | null
 }
 
 export const DEFAULT_UI: UiSettings = {
@@ -276,7 +294,9 @@ export const DEFAULT_UI: UiSettings = {
   cursorBlink: true,
   scrollback: 4000,
   zoom: 1,
-  favoriteEngines: []
+  favoriteEngines: [],
+  modeShortcut: 'alt-p',
+  planDir: null
 }
 
 export const UI_FONT_MIN = 9
@@ -314,7 +334,16 @@ export function sanitizeUi(patch: Partial<UiSettings> | undefined, base: UiSetti
       ? [...new Set(p.favoriteEngines)].filter((id): id is EngineId =>
           ENGINE_ORDER.includes(id as EngineId)
         )
-      : [...base.favoriteEngines]
+      : [...base.favoriteEngines],
+    modeShortcut: MODE_SHORTCUTS.includes(p.modeShortcut as ModeShortcut)
+      ? (p.modeShortcut as ModeShortcut)
+      : (base.modeShortcut ?? 'alt-p'),
+    planDir:
+      p.planDir === null
+        ? null
+        : typeof p.planDir === 'string'
+          ? p.planDir.trim().slice(0, 512) || null
+          : (base.planDir ?? null)
   }
 }
 

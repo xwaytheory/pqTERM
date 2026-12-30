@@ -18,7 +18,32 @@ pub fn resume_flag(engine: EngineId, handle: &str) -> Option<Vec<String>> {
     match engine {
         EngineId::Opencode => Some(vec!["--session".into(), handle.to_string()]),
         EngineId::Omp => Some(vec!["--resume".into(), handle.to_string()]),
-        _ => None,
+        // TS `src/main/resume.ts` resumeFlag maps codebuddy to --resume too
+        EngineId::Codebuddy => Some(vec!["--resume".into(), handle.to_string()]),
+        // no resume flag wired yet for the other engines
+        EngineId::Grok
+        | EngineId::Pi
+        | EngineId::Hermes
+        | EngineId::Codex
+        | EngineId::Claude
+        | EngineId::Qwen
+        | EngineId::Dsh
+        | EngineId::Gemini
+        | EngineId::Crush
+        | EngineId::Aider
+        | EngineId::Copilot
+        | EngineId::Antigravity
+        | EngineId::Zcode
+        | EngineId::Ori
+        | EngineId::Freebuff
+        | EngineId::Kimi
+        | EngineId::Cline
+        | EngineId::Qoder
+        | EngineId::Baicode
+        | EngineId::Cursor
+        | EngineId::Kilocode
+        | EngineId::Shell
+        | EngineId::Cmd => None,
     }
 }
 
@@ -162,7 +187,31 @@ async fn list_sessions(engine: EngineId, cwd: &str, target: &str) -> Vec<Session
     match engine {
         EngineId::Opencode => opencode_sessions(cwd, target).await,
         EngineId::Omp => omp_sessions(cwd),
-        _ => Vec::new(),
+        // no session store reader yet (codebuddy adapter lands with session hub)
+        EngineId::Grok
+        | EngineId::Pi
+        | EngineId::Hermes
+        | EngineId::Codex
+        | EngineId::Claude
+        | EngineId::Qwen
+        | EngineId::Dsh
+        | EngineId::Gemini
+        | EngineId::Crush
+        | EngineId::Aider
+        | EngineId::Copilot
+        | EngineId::Antigravity
+        | EngineId::Zcode
+        | EngineId::Ori
+        | EngineId::Freebuff
+        | EngineId::Kimi
+        | EngineId::Cline
+        | EngineId::Qoder
+        | EngineId::Baicode
+        | EngineId::Cursor
+        | EngineId::Kilocode
+        | EngineId::Codebuddy
+        | EngineId::Shell
+        | EngineId::Cmd => Vec::new(),
     }
 }
 
@@ -185,7 +234,7 @@ pub async fn prime_resume(workspaces: &[Workspace], providers: &[crate::shared::
         for engine in engines {
             let target = providers
                 .iter()
-                .find(|x| x.id == engine)
+                .find(|x| x.id == engine.as_str())
                 .and_then(|x| x.resolved_path.clone())
                 .unwrap_or_else(|| engine.as_str().to_string());
             let ws_id = ws.id.clone();

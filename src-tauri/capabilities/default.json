@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Główne okno: własne komendy IPC + dialogs. core:window:allow-start-dragging jest wymagane przez wstrzykiwany przez Tauri drag.js (decorations:false → drag po data-tauri-drag-region); minimize/maximize/close idą własnymi komendami cmd::window_* i nie potrzebują uprawnień core.",
-  "windows": ["main"],
+  "description": "Tylko główny webview (\"main\"): własne komendy IPC + dialogs. Brak wpisu w windows celowo — dopasowanie windows włącza uprawnienia na wszystkich webview okna, a gość \"browser\" (WebView2 z niezaufanymi stronami) NIE MOŻE mieć żadnego IPC. core:window:allow-start-dragging jest wymagane przez wstrzykiwany przez Tauri drag.js (decorations:false → drag po data-tauri-drag-region); minimize/maximize/close idą własnymi komendami cmd::window_* i nie potrzebują uprawnień core.",
+  "webviews": ["main"],
   "permissions": [
     "core:default",
     "dialog:default",

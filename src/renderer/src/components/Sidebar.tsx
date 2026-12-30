@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ACTIVITY_LABELS, isPaneWorking, type AppSnapshot, type BoardSnapshot, type EngineId, type PaneActivity, type Workspace } from '../../../shared/types'
 import { moveId } from '../../../shared/order'
+import { isTauriHost } from '../lib/tauriBridge'
 import EngineMark from './EngineMark'
 import EngineSwitchMenu from './EngineSwitchMenu'
 
@@ -34,6 +35,7 @@ export default function Sidebar({
   const [switching, setSwitching] = useState<Record<string, true>>({})
   const [switchNote, setSwitchNote] = useState('')
   const draggedRef = useRef(false)
+  const tauri = isTauriHost()
   const searching = q.trim().length > 0
 
   useEffect(() => {
@@ -347,6 +349,15 @@ export default function Sidebar({
                       >
                         {p.engine ? p.title : 'idle'}
                         {p.model ? ` · ${p.model}` : ''}
+                        {tauri && p.engine && p.mode === 'plan' ? (
+                          <span
+                            className="mode-badge plan"
+                            title="tryb Plan (tylko odczyt)"
+                            style={{ marginLeft: 5, padding: '0 4px', fontSize: 9, fontWeight: 700, borderRadius: 3, border: '1px solid #f5c542', color: '#f5c542' }}
+                          >
+                            PLAN
+                          </span>
+                        ) : null}
                         {switching[p.id] ? <span className="engine-switching"> · przełączam…</span> : null}
                       {activity[p.id] ? (
                         <span

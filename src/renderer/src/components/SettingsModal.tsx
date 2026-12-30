@@ -4,9 +4,12 @@ import {
   ACCENT_IDS,
   CURSOR_STYLE_IDS,
   FONT_IDS,
+  MODE_SHORTCUTS,
   UI_FONT_MAX,
-  UI_FONT_MIN
+  UI_FONT_MIN,
+  type ModeShortcut
 } from '../../../shared/types'
+import { isTauriHost, paneGetModePrompts, type ModePrompts } from '../lib/tauriBridge'
 import NotificationsPanel from './NotificationsPanel'
 import ProvidersPanel from './ProvidersPanel'
 import RemotePanel from './RemotePanel'
@@ -42,6 +45,12 @@ const FONT_LABEL: Record<FontId, string> = {
 
 const SCROLLBACKS = [1000, 4000, 10000]
 
+const SHORTCUT_LABEL: Record<ModeShortcut, string> = {
+  'alt-p': 'Alt+P (zalecany)',
+  'ctrl-dot': 'Ctrl+. (OpenCode Desktop)',
+  'shift-tab': 'Shift+Tab (OpenCode 2.0 — uwaga: może kolidować z CLI!)'
+}
+
 /**
  * The one settings surface: `config` lives in main (`state.ui`) so every control
  * applies immediately — no save button, the snapshot coming back over
@@ -51,8 +60,32 @@ const SCROLLBACKS = [1000, 4000, 10000]
 export default function SettingsModal({ snap, onClose }: { snap: AppSnapshot; onClose: () => void }) {
   const [tab, setTab] = useState<TabId>('look')
   const [error, setError] = useState('')
+  const [planDirDraft, setPlanDirDraft] = useState(snap.ui.planDir ?? '')
+  const [prompts, setPrompts] = useState<ModePrompts | null>(null)
+  const [promptErr, setPromptErr] = useState('')
   const dialog = useRef<HTMLDivElement>(null)
   const ui = snap.ui
+  const tauri = isTauriHost()
+
+  useEffect(() => {
+    setPlanDirDraft(ui.planDir ?? '')
+  }, [ui.planDir])
+
+  useEffect(() => {
+    if (!tauri) return
+    let cancelled = false
+    setPromptErr('')
+    void paneGetModePrompts(snap.activeWorkspaceId ?? undefined)
+      .then((p) => {
+        if (!cancelled) setPrompts(p)
+      })
+      .catch((e) => {
+        if (!cancelled) setPromptErr(String(e?.message ?? e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tauri, snap.activeWorkspaceId, ui.planDir])
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -216,6 +249,97 @@ export default function SettingsModal({ snap, onClose }: { snap: AppSnapshot; on
                 rozmiar czcionki przelicza siatkę i wymusza przemalowanie terminala — CLI dostaje
                 nowy rozmiar od razu.
               </p>
+              {tauri ? (
+                <>
+                  <label className="f">SKRÓT PRZEŁĄCZANIA TRYBÓW (BUILD / PLAN)</label>
+                  <div className="chips">
+                    {MODE_SHORTCUTS.map((id) => (
+                      <button
+                        key={id}
+                        className={`chip${(ui.modeShortcut ?? 'alt-p') === id ? ' on' : ''}`}
+                        aria-pressed={(ui.modeShortcut ?? 'alt-p') === id}
+                        onClick={() => apply({ modeShortcut: id })}
+                      >
+                        {SHORTCUT_LABEL[id]}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="f">KATALOG PLANÓW</label>
+                  <input
+                    type="text"
+                    value={planDirDraft}
+                    maxLength={512}
+                    placeholder="puste = <projekt>/.pq/plans"
+                    aria-label="katalog planów"
+                    style={{ width: '100%', padding: '6px 8px', borderRadius: 4 }}
+                    onChange={(e) => setPlanDirDraft(e.target.value)}
+                    onBlur={() => {
+                      const next = planDirDraft.trim()
+                      if ((ui.planDir ?? '') !== next) apply({ planDir: next || null })
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        const next = planDirDraft.trim()
+                        if ((ui.planDir ?? '') !== next) apply({ planDir: next || null })
+                      }
+                    }}
+                  />
+                  <p className="hint">
+                    Prompt trybu Plan wskazuje ten katalog. Puste = &lt;projekt&gt;/.pq/plans
+                    (absolutna ścieżka, bez ~).
+                  </p>
+                  <details style={{ marginTop: 12 }}>
+                    <summary style={{ cursor: 'pointer', fontSize: 12 }}>
+                      Podgląd promptów (Plan / Build)
+                    </summary>
+                    {promptErr ? <p className="hint">{promptErr}</p> : null}
+                    {prompts ? (
+                      <div style={{ marginTop: 8 }}>
+                        <div className="hint" style={{ marginBottom: 6 }}>
+                          katalog planów: {prompts.planDir}
+                        </div>
+                        {(
+                          [
+                            ['Plan', prompts.plan],
+                            ['Build', prompts.build]
+                          ] as const
+                        ).map(([label, text]) => (
+                          <div key={label} style={{ marginBottom: 10 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <b style={{ fontSize: 12 }}>{label}</b>
+                              <button
+                                className="ghost"
+                                style={{ padding: '2px 8px', fontSize: 11 }}
+                                onClick={() => void window.pq.terminals.clipboardWrite(text)}
+                              >
+                                Kopiuj
+                              </button>
+                            </div>
+                            <pre
+                              aria-readonly="true"
+                              style={{
+                                margin: '4px 0 0',
+                                padding: 8,
+                                maxHeight: 180,
+                                overflow: 'auto',
+                                fontSize: 11,
+                                whiteSpace: 'pre-wrap',
+                                border: '1px solid #2a3038',
+                                borderRadius: 4
+                              }}
+                            >
+                              {text}
+                            </pre>
+                          </div>
+                        ))}
+                      </div>
+                    ) : !promptErr ? (
+                      <p className="hint">ładowanie…</p>
+                    ) : null}
+                  </details>
+                </>
+              ) : null}
             </>
           ) : null}
 

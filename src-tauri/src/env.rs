@@ -1,37 +1,27 @@
 use std::path::PathBuf;
 
+/// Delegates to `pq_core::env` (single source of truth: `PQ_MODE=dev` / non-empty
+/// `ELECTRON_RENDERER_URL`; never `cfg!(debug_assertions)`).
 pub fn running_dev() -> bool {
-    if let Ok(v) = std::env::var("PQ_MODE") {
-        if v.eq_ignore_ascii_case("dev") {
-            return true;
-        }
-    }
-    cfg!(debug_assertions)
+    pq_core::env::running_dev()
 }
 
+/// Product name: `pqTERM-dev` in dev, `pqTERM` otherwise.
 pub fn product_name() -> &'static str {
-    if running_dev() {
-        "pq-dev"
-    } else {
-        "pq"
-    }
+    pq_core::env::product_name()
 }
 
-/// `%APPDATA%\pq[-dev]` — userData directory (state, sessions, remote, bin).
+/// `%APPDATA%\pqTERM-pr` (prod) | `pqTERM-dev` (dev) | `pqTERM-test` (`PQ_EDITION=test`)
+/// — userData directory (state, sessions, remote, bin).
 pub fn app_data_dir() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::config_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
-        });
-    base.join(product_name())
+    pq_core::env::user_data_dir()
 }
 
 pub fn home_dir() -> PathBuf {
-    dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// bin dir injected into agent PATH: %APPDATA%\pq[-dev]\bin
+/// bin dir injected into agent PATH: `<profile>\bin`
 pub fn app_bin_dir() -> PathBuf {
     app_data_dir().join("bin")
 }

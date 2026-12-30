@@ -1,4 +1,13 @@
-import { memo, useEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react'
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent
+} from 'react'
+import { createPortal } from 'react-dom'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -9,6 +18,8 @@ import {
   isDefaultPaneTitle,
   isRawShell,
   parseGridIntent,
+  type AgentMode,
+  type BrowserAccess,
   type CursorStyleId,
   type EngineId,
   type EngineAction,
@@ -22,7 +33,19 @@ import {
 import { areaStyle } from '../../../shared/grid'
 import { paneUnderMin } from '../../../shared/term-geometry'
 import { formatDroppedPaths, pathShellForPane, quotePath } from '../lib/dropPaths'
+import {
+  browser,
+  isTauriHost,
+  onPaneQuota,
+  onPaneSwitchResult,
+  paneGetModePrompts,
+  paneRepasteBrief,
+  paneSendPrompt,
+  paneSetMode,
+  type PaneSwitchResultEvent
+} from '../lib/tauriBridge'
 import EngineMark from './EngineMark'
+import EngineSwitchMenu from './EngineSwitchMenu'
 
 const ACTION_LABEL: Record<EngineAction, string> = {
   install: 'Zainstaluj',
@@ -189,8 +212,22 @@ function TerminalPane({
   const [tooSmall, setTooSmall] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [dropStatus, setDropStatus] = useState<string | null>(null)
+  const [quota, setQuota] = useState<{ message: string } | null>(null)
+  const [quotaNote, setQuotaNote] = useState('')
+  const [switchAnchor, setSwitchAnchor] = useState<HTMLButtonElement | null>(null)
   const [busy, setBusy] = useState<Map<string, EngineAction>>(new Map())
   const [installError, setInstallError] = useState<string | null>(null)
+  const [modeNote, setModeNote] = useState<{ text: string; mode?: AgentMode; file?: string } | null>(null)
+  const [accessMenu, setAccessMenu] = useState<{ x: number; y: number } | null>(null)
+  const [accessError, setAccessError] = useState<string | null>(null)
+  const [browserNotice, setBrowserNotice] = useState<{ mode: string } | null>(null)
+  const browserNoticeShownRef = useRef(false)
+  // OpenCode behaviour: toggling BUILD/PLAN only switches the mode; the mode
+  // prompt is bundled with the first user message sent through this bar.
+  const [modePendingPrompt, setModePendingPrompt] = useState(false)
+  const [modePendingInput, setModePendingInput] = useState('')
+  const [switchResult, setSwitchResult] = useState<PaneSwitchResultEvent | null>(null)
+  const tauri = isTauriHost()
   const inputRef = useRef<HTMLInputElement>(null)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(pane.title)
@@ -200,6 +237,186 @@ function TerminalPane({
   useEffect(() => {
     favoritesRef.current = favoriteEngines
   }, [favoriteEngines])
+
+  // Tauri-only: a quota signal shows a compact banner; the user decides to switch.
+  useEffect(() => {
+    setQuota(null)
+    setQuotaNote('')
+    setSwitchAnchor(null)
+    setModeNote(null)
+    if (!pane.engine || isRawShell(pane.engine)) return
+    return onPaneQuota((p) => {
+      if (p.paneId !== pane.id) return
+      setQuota({ message: p.signal?.message ?? '' })
+    })
+  }, [pane.id, pane.engine])
+
+  const paneMode: AgentMode = pane.mode === 'plan' ? 'plan' : 'build'
+
+  async function applyMode(mode: AgentMode, inject = false): Promise<void> {
+    setModeNote(null)
+    try {
+      const res = await paneSetMode({ workspaceId, paneId: pane.id, mode, inject })
+      if (res.ok && !inject) {
+        setModePendingPrompt(true)
+        return
+      }
+      if (!res.ok || !res.injected) {
+        setModeNote({
+          text: res.reason ?? 'Prompt nie został wstrzyknięty — zapisany do pliku.',
+          mode,
+          file: res.promptFile
+        })
+      }
+    } catch (err) {
+      setModeNote({ text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  async function sendModeBundle(withInstruction: boolean): Promise<void> {
+    const msg = modePendingInput.trim()
+    if (!withInstruction && !msg) return
+    setModeNote(null)
+    try {
+      const prompts = await paneGetModePrompts(workspaceId)
+      const instruction = paneMode === 'plan' ? prompts.plan : prompts.build
+      const text =
+        withInstruction && msg
+          ? `${instruction}\n\n---\n\n${msg}`
+          : withInstruction
+            ? instruction
+            : msg
+      const ok = await paneSendPrompt(pane.id, text)
+      if (!ok) {
+        setModeNote({
+          text: 'Nie udało się wysłać wiadomości do PTY — sprawdź, czy CLI działa.',
+          mode: paneMode
+        })
+        return
+      }
+      setModePendingPrompt(false)
+      setModePendingInput('')
+    } catch (err) {
+      setModeNote({ text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  const ACCESS_LABEL: Record<BrowserAccess, string> = {
+    off: 'OFF',
+    'read-only': 'Read',
+    full: 'Full',
+    ask: 'Ask'
+  }
+
+  function openAccessMenu(e: ReactMouseEvent<HTMLButtonElement>): void {
+    e.stopPropagation()
+    const r = e.currentTarget.getBoundingClientRect()
+    setAccessError(null)
+    setAccessMenu((cur) => (cur ? null : { x: r.left, y: r.bottom + 4 }))
+  }
+
+  async function pickAccess(access: BrowserAccess): Promise<void> {
+    setAccessMenu(null)
+    setAccessError(null)
+    const previous = pane.browserAccess ?? 'off'
+    try {
+      await browser.setAccess(workspaceId, pane.id, access)
+      if (
+        !browserNoticeShownRef.current &&
+        previous === 'off' &&
+        access !== 'off' &&
+        pane.engine &&
+        !isRawShell(pane.engine)
+      ) {
+        browserNoticeShownRef.current = true
+        setBrowserNotice({ mode: ACCESS_LABEL[access] })
+      }
+    } catch (err) {
+      setAccessError(
+        `Dostęp przeglądarki: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+  }
+
+  // Close the access popover on outside click / Escape.
+  useEffect(() => {
+    if (!accessMenu) return
+    const onDown = (e: Event) => {
+      if ((e.target as HTMLElement | null)?.closest('.access-menu, .browser-access-btn')) return
+      setAccessMenu(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccessMenu(null)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [accessMenu])
+
+  // Engine/session switches in Plan mode: ask for the first message instead of
+  // pasting a standalone Plan prompt.
+  useEffect(() => {
+    if (pane.mode === 'plan' && pane.engine && !isRawShell(pane.engine)) {
+      setModePendingPrompt(true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pane.engine, pane.sessionId])
+
+  // Keyboard shortcut (Alt+P) or any other source changes pane.mode: show the
+  // pending bar so the mode prompt is bundled with the next message.
+  const prevModeRef = useRef(pane.mode)
+  useEffect(() => {
+    if (prevModeRef.current !== pane.mode) {
+      prevModeRef.current = pane.mode
+      setModePendingPrompt(true)
+    }
+  }, [pane.mode])
+
+  // Clear the switch-result banner when the engine changes (a new switch emits
+  // its own event right after the state update).
+  useEffect(() => {
+    setSwitchResult(null)
+  }, [pane.engine])
+
+  useEffect(() => {
+    if (!tauri) return
+    return onPaneSwitchResult((r) => {
+      if (r.paneId !== pane.id) return
+      setSwitchResult(r)
+    })
+  }, [pane.id, tauri])
+
+  async function copyModePrompt(mode: AgentMode): Promise<void> {
+    try {
+      const prompts = await paneGetModePrompts(workspaceId)
+      await window.pq.terminals.clipboardWrite(mode === 'plan' ? prompts.plan : prompts.build)
+    } catch (err) {
+      console.error('[pqTERM] copy mode prompt failed:', err)
+    }
+  }
+
+  async function switchFromQuota(engine: EngineId, withContext: boolean): Promise<void> {
+    setSwitchAnchor(null)
+    try {
+      const res = await window.pq.panes.switchEngine({
+        workspaceId,
+        paneId: pane.id,
+        engine,
+        withContext
+      })
+      if (!res.ok) setQuotaNote(`Nie zmieniono CLI: ${res.reason ?? 'nieznany błąd'}`)
+      else {
+        setQuota(null)
+        setQuotaNote('')
+      }
+    } catch (error) {
+      console.error('[pqTERM] engine switch failed', error)
+      setQuotaNote('Nie udało się zmienić CLI.')
+    }
+  }
 
   const provider = providers.find((p) => p.id === pane.engine)
   const engineName = provider?.name ?? pane.engine ?? 'idle'
@@ -311,6 +528,21 @@ if (pane.engine && !isRawShell(pane.engine)) {
       pending: [] as { d: string; s: number }[],
       overflowed: false
     }
+    // Coalesce live writes to one xterm.write per animation frame; order and
+    // dropUntil gating stay synchronous, only the paint hop is batched.
+    let writeQueue: string[] = []
+    let writeRaf: number | null = null
+    const flushWrites = () => {
+      writeRaf = null
+      if (!writeQueue.length) return
+      const text = writeQueue.length === 1 ? writeQueue[0] : writeQueue.join('')
+      writeQueue = []
+      term.write(text)
+    }
+    const enqueueWrite = (data: string) => {
+      writeQueue.push(data)
+      if (writeRaf === null) writeRaf = requestAnimationFrame(flushWrites)
+    }
     const offData = window.pq.terminals.onData((id, data, seq) => {
       if (id !== pane.id) return
       if (!stream.applied) {
@@ -326,13 +558,14 @@ if (pane.engine && !isRawShell(pane.engine)) {
           pendingClearRef.current = false
           // Erase AND home: ConPTY's repaint assumes the cursor is where its own
           // model put it, so erasing without homing lands the frame offset.
-          term.write('\x1b[2J\x1b[H')
+          enqueueWrite('\x1b[2J\x1b[H')
         }
-        term.write(data)
+        enqueueWrite(data)
       }
     })
     const offExit = window.pq.terminals.onExit((id, code) => {
       if (id !== pane.id) return
+      flushWrites()
       term.write(`\r\n\x1b[90m[pqTERM] process exit ${code}\x1b[0m\r\n`)
     })
     term.onData((d) => {
@@ -482,6 +715,8 @@ if (pane.engine && !isRawShell(pane.engine)) {
     return () => {
       offData()
       offExit()
+      if (writeRaf !== null) cancelAnimationFrame(writeRaf)
+      writeQueue = []
       ro.disconnect()
       document.removeEventListener('visibilitychange', onVisibility)
       clearTimeout(resizeTimer)
@@ -840,6 +1075,71 @@ if (pane.engine && !isRawShell(pane.engine)) {
             ●
           </button>
         ) : null}
+        {tauri && pane.engine && !isRawShell(pane.engine) ? (
+          <>
+            <button
+              type="button"
+              className={`mode-toggle nodrag${paneMode === 'plan' ? ' plan' : ''}`}
+              onMouseDown={(e) => e.stopPropagation()}
+              aria-label={`tryb agenta: ${paneMode === 'plan' ? 'Plan' : 'Build'} — kliknij, aby przełączyć`}
+              title={
+                paneMode === 'plan'
+                  ? 'tryb PLAN (tylko odczyt) — kliknij, aby wrócić do BUILD'
+                  : 'tryb BUILD — kliknij, aby przełączyć na PLAN (tylko odczyt)'
+              }
+              style={{
+                padding: '1px 7px',
+                fontSize: 10,
+                fontWeight: 700,
+                letterSpacing: 0.5,
+                borderRadius: 4,
+                cursor: 'pointer',
+                border: paneMode === 'plan' ? '1px solid #f5c542' : '1px solid #3a4048',
+                background: paneMode === 'plan' ? 'rgba(245,197,66,0.14)' : 'transparent',
+                color: paneMode === 'plan' ? '#f5c542' : '#aab2bf'
+              }}
+              onClick={(e) => {
+                e.stopPropagation()
+                void applyMode(paneMode === 'plan' ? 'build' : 'plan')
+              }}
+            >
+              {paneMode === 'plan' ? 'PLAN' : 'BUILD'}
+            </button>
+            <button
+              type="button"
+              className={`browser-access-btn nodrag${(pane.browserAccess ?? 'off') !== 'off' ? ' on' : ''}${accessMenu ? ' open' : ''}`}
+              aria-haspopup="dialog"
+              aria-expanded={Boolean(accessMenu)}
+              aria-label="dostęp przeglądarki dla tego okna"
+              title="dostęp przeglądarki dla CLI w tym oknie (OFF / Read / Full / Ask)"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={openAccessMenu}
+            >
+              {ACCESS_LABEL[pane.browserAccess ?? 'off']} ▾
+            </button>
+            {paneMode === 'plan' && (pane.browserAccess === 'full' || pane.browserAccess === 'ask') ? (
+              <span
+                className="browser-access-plan"
+                title="tryb PLAN ogranicza dostęp przeglądarki do odczytu"
+              >
+                Read (plan)
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className="ghost mode-resend nodrag"
+              title="Wyślij ponownie prompt bieżącego trybu do tego CLI (bracketed paste)"
+              style={{ padding: '1px 6px', fontSize: 10 }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                void applyMode(paneMode, true)
+              }}
+            >
+              Wyślij prompt
+            </button>
+          </>
+        ) : null}
         {pane.engine && usage ? <UsageChip usage={usage} /> : null}
         {activity ? (
           <span
@@ -887,6 +1187,309 @@ if (pane.engine && !isRawShell(pane.engine)) {
           ×
         </button>
       </div>
+      {modePendingPrompt && pane.engine && !isRawShell(pane.engine) ? (
+        <div className="mode-pending nodrag" role="group" aria-label="pierwsza wiadomość z instrukcją trybu">
+          <span className={`mode-pending-tag${paneMode === 'plan' ? ' plan' : ''}`}>
+            {paneMode === 'plan' ? 'PLAN' : 'BUILD'}
+          </span>
+          <span className="mode-pending-hint">
+            Napisz wiadomość — wyśle się razem z instrukcją trybu
+          </span>
+          <input
+            className="mode-pending-input nodrag"
+            value={modePendingInput}
+            placeholder="Twoja wiadomość…"
+            aria-label="Pierwsza wiadomość razem z instrukcją trybu"
+            onChange={(e) => setModePendingInput(e.target.value)}
+            onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void sendModeBundle(true)
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setModePendingPrompt(false)
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="mode-pending-send nodrag"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              void sendModeBundle(true)
+            }}
+          >
+            Wyślij
+          </button>
+          <button
+            type="button"
+            className="ghost nodrag"
+            title="Wyślij samą instrukcję trybu, bez wiadomości"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              void sendModeBundle(false)
+            }}
+          >
+            Sama instrukcja
+          </button>
+          <button
+            type="button"
+            className="quota-close nodrag"
+            aria-label="pomiń instrukcję trybu"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              setModePendingPrompt(false)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {accessError ? (
+        <div className="quota-banner access-error" role="alert">
+          <span className="quota-text">{accessError}</span>
+          <button
+            type="button"
+            className="quota-close"
+            aria-label="zamknij błąd dostępu przeglądarki"
+            onClick={(e) => {
+              e.stopPropagation()
+              setAccessError(null)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {browserNotice ? (
+        <div className="quota-banner browser-notice" role="status">
+          <span className="quota-text">
+            Włączono przeglądarkę ({browserNotice.mode}) — możesz teraz użyć pqterm browser
+          </span>
+          <button
+            type="button"
+            className="quota-switch"
+            title="Wyślij CLI jedną linię o włączonej przeglądarce (bracketed paste)"
+            onClick={(e) => {
+              e.stopPropagation()
+              const line = `Przeglądarka włączona (${browserNotice.mode}) — możesz teraz użyć pqterm browser.`
+              setBrowserNotice(null)
+              void paneSendPrompt(pane.id, line).catch((err) =>
+                console.error('[pqTERM] powiadomienie CLI nie powiodło się:', err)
+              )
+            }}
+          >
+            Powiadom CLI
+          </button>
+          <button
+            type="button"
+            className="quota-close"
+            aria-label="zamknij komunikat o przeglądarce"
+            onClick={(e) => {
+              e.stopPropagation()
+              setBrowserNotice(null)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {switchResult ? (
+        <div
+          className={`quota-banner switch-result${switchResult.ok ? '' : ' error'}`}
+          role="status"
+        >
+          <span className="quota-text">
+            {switchResult.ok ? '' : 'Nie zmieniono CLI: '}
+            {switchResult.reason ?? (switchResult.ok ? 'Przełączono CLI.' : 'nieznany błąd')}
+            {switchResult.turns !== undefined ? ` · ${switchResult.turns} tur` : ''}
+            {switchResult.transport
+              ? ` · ${
+                  switchResult.transport.trim().toLowerCase() === 'none'
+                    ? 'pominięto'
+                    : switchResult.transport
+                }`
+              : ''}
+          </span>
+          {switchResult.handoffFile ? (
+            <button
+              type="button"
+              className="quota-switch"
+              title={switchResult.handoffFile}
+              onClick={(e) => {
+                e.stopPropagation()
+                void paneRepasteBrief(pane.id)
+                  .then((ok) =>
+                    setSwitchResult((cur) =>
+                      cur
+                        ? {
+                            ...cur,
+                            reason: ok
+                              ? 'Brief wklejony ponownie.'
+                              : 'Nie udało się wkleić briefu.'
+                          }
+                        : cur
+                    )
+                  )
+                  .catch((err) =>
+                    setSwitchResult((cur) =>
+                      cur
+                        ? { ...cur, reason: err instanceof Error ? err.message : String(err) }
+                        : cur
+                    )
+                  )
+              }}
+            >
+              Wklej brief ponownie
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="quota-close"
+            aria-label="zamknij wynik przełączenia CLI"
+            onClick={(e) => {
+              e.stopPropagation()
+              setSwitchResult(null)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {accessMenu
+        ? createPortal(
+            <div
+              className="engine-menu access-menu nodrag"
+              role="dialog"
+              aria-label="dostęp przeglądarki"
+              style={{ left: accessMenu.x, top: accessMenu.y }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="engine-menu-head">
+                <span className="engine-menu-session">Dostęp przeglądarki</span>
+                <span className="engine-menu-vendor">{pane.title}</span>
+              </div>
+              {(['off', 'read-only', 'full', 'ask'] as BrowserAccess[]).map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  className={`engine-menu-item${(pane.browserAccess ?? 'off') === a ? ' on' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void pickAccess(a)
+                  }}
+                >
+                  <span className="engine-menu-name">{ACCESS_LABEL[a]}</span>
+                  <span className="engine-menu-vendor">
+                    {(pane.browserAccess ?? 'off') === a
+                      ? 'aktywny'
+                      : a === 'off'
+                        ? 'brak dostępu'
+                        : a === 'read-only'
+                          ? 'tylko odczyt'
+                          : a === 'full'
+                            ? 'pełny'
+                            : 'pytaj o zgodę'}
+                  </span>
+                </button>
+              ))}
+            </div>,
+            document.body
+          )
+        : null}
+      {quota ? (
+        <div className="quota-banner" role="status">
+          <span className="quota-text" title={quota.message}>
+            Wykryto limit modelu — przełącz CLI i kontynuuj tę samą sesję
+          </span>
+          {quotaNote ? <span className="quota-note">{quotaNote}</span> : null}
+          <button
+            type="button"
+            className="quota-switch"
+            onClick={(e) => {
+              e.stopPropagation()
+              setSwitchAnchor(e.currentTarget)
+            }}
+          >
+            przełącz CLI
+          </button>
+          <button
+            type="button"
+            className="quota-close"
+            aria-label="zamknij komunikat limitu"
+            onClick={(e) => {
+              e.stopPropagation()
+              setQuota(null)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {modeNote ? (
+        <div className="quota-banner mode-note" role="status">
+          <span className="quota-text">{modeNote.text}</span>
+          {modeNote.mode ? (
+            <button
+              type="button"
+              className="quota-switch"
+              onClick={(e) => {
+                e.stopPropagation()
+                void copyModePrompt(modeNote.mode as AgentMode)
+              }}
+            >
+              Kopiuj prompt
+            </button>
+          ) : null}
+          {modeNote.file ? (
+            <button
+              type="button"
+              className="quota-switch"
+              title={modeNote.file}
+              onClick={(e) => {
+                e.stopPropagation()
+                void window.pq.terminals.clipboardWrite(modeNote.file ?? '')
+              }}
+            >
+              Kopiuj ścieżkę
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="quota-close"
+            aria-label="zamknij komunikat trybu"
+            onClick={(e) => {
+              e.stopPropagation()
+              setModeNote(null)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {switchAnchor ? (
+        <EngineSwitchMenu
+          anchor={switchAnchor}
+          title={pane.title}
+          providers={providers}
+          favorites={favoriteEngines}
+          current={pane.engine}
+          hasHandle={Boolean(pane.sessionHandle)}
+          onPick={(engine, withContext) => {
+            void switchFromQuota(engine, withContext)
+          }}
+          onClose={(focusAnchor) => {
+            const el = switchAnchor
+            setSwitchAnchor(null)
+            if (focusAnchor) (el as HTMLElement | null)?.focus?.()
+          }}
+        />
+      ) : null}
       {pane.engine ? (
         <>
           <div

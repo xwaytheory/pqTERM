@@ -36,6 +36,7 @@ pub fn resume_flag(engine: &str, handle: &str) -> Option<Vec<String>> {
     match engine {
         "opencode" => Some(vec!["--session".into(), handle.into()]),
         "omp" => Some(vec!["--resume".into(), handle.into()]),
+        "codebuddy" => Some(vec!["--resume".into(), handle.into()]),
         _ => None,
     }
 }
@@ -232,6 +233,10 @@ mod tests {
         assert_eq!(
             resume_flag("omp", "xyz"),
             Some(vec!["--resume".into(), "xyz".into()])
+        );
+        assert_eq!(
+            resume_flag("codebuddy", "cid"),
+            Some(vec!["--resume".into(), "cid".into()])
         );
         assert_eq!(resume_flag("grok", "x"), None);
         assert_eq!(resume_flag("claude", "x"), None);

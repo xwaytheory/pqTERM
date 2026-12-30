@@ -2,6 +2,7 @@
 //!
 //! No npm/pip/self-update I/O. Electron remains the production EngineSync.
 
+use crate::engines::is_raw_shell;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -29,12 +30,12 @@ impl Default for SyncEvent {
     }
 }
 
-/// Shell is never synced (Electron `ensure` / `start` skip).
+/// Raw shells (`shell`, `cmd`) are never synced (Electron `ensure` / `start` skip).
 pub fn skip_sync_engine(id: &str) -> bool {
-    id == "shell"
+    is_raw_shell(id)
 }
 
-/// Priority engines first, then catalog remainder. Unique; shell dropped.
+/// Priority engines first, then catalog remainder. Unique; raw shells dropped.
 pub fn order_sync_jobs(priority: &[&str], catalog: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
