@@ -11,8 +11,8 @@ use crate::env::app_data_dir;
 use crate::shared::millis;
 
 const REPO_OWNER: &str = "xwaytheory";
-const REPO_NAME: &str = "pq";
-const API: &str = "https://api.github.com/repos/xwaytheory/pq/releases/latest";
+const REPO_NAME: &str = "pqTERM";
+const API: &str = "https://api.github.com/repos/xwaytheory/pqTERM/releases/latest";
 const UA: &str = "pq-updater/1.0";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -118,7 +118,17 @@ fn pick_installer(assets: &[AssetJson]) -> Option<String> {
         .filter(|a| !a.name.to_lowercase().contains("symbols"))
         .find(|a| {
             let n = a.name.to_lowercase();
-            n.contains("setup") || n.contains("installer") || n.contains("64")
+            n.starts_with("pqterm-setup-")
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .filter(|a| a.name.to_lowercase().ends_with(".exe"))
+                .filter(|a| !a.name.to_lowercase().contains("symbols"))
+                .find(|a| {
+                    let n = a.name.to_lowercase();
+                    n.contains("setup") || n.contains("installer") || n.contains("64")
+                })
         })
         .map(|a| a.browser_download_url.clone())
         .or_else(|| {

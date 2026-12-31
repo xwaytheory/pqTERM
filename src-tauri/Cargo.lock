@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "pq"
-version = "1.9.5"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3006,7 +3006,7 @@ dependencies = [
 
 [[package]]
 name = "pq-core"
-version = "1.9.5"
+version = "2.0.0"
 dependencies = [
  "regex",
  "rusqlite",

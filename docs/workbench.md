@@ -2342,3 +2342,31 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   `build-renderer` OK, `cargo build --target-dir target/verify` OK.
 - **Czego nie sprawdzono:** realnego zamknięcia pane'a z drzewem procesów w działającej
   aplikacji (wymaga restartu `pq.exe`).
+
+## Sprzątanie repo i przygotowanie v2.0.0 (2026-12-31, `dev`, #13.2)
+
+- **Czyszczenie lokalne (bez push):** usunięto worktree `instances/wip` + gałąź
+  `wip-snapshot`, `instances/feat/engine-lifecycle` + gałąź `feat/engine-lifecycle`,
+  lokalne `backup/stash-0..5`, 6 stashy, `src-tauri/target/verify` (8,1 GB) i `host/`
+  (269 MB). Zostały worktree: `repo.git`, `main`, `dev`, `test` i gałęzie `main`,
+  `dev`, `test`.
+- **Commity na `dev`:** `f9a69f0 feat(v2): complete Rust/Tauri 2 cutover, WebOrchestrator, UX polish`
+  (110 plików) + `f57e14b Merge commit 'a35b1a8' into dev` (`docs/guide/00-09`).
+- **v2.0.0:** bump 1.9.5 → 2.0.0 w `package.json`, `package-lock.json`,
+  `crates/Cargo.toml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`,
+  `crates/pq-core/src/version.rs`, `README.md`; locki odświeżone przez `cargo check`.
+  `npm run check:version` → `OK (product 2.0.0)`.
+- **Instalator:** `src-tauri/tauri.release.conf.json` (`targets: ["nsis"]`,
+  `externalBin: ["bin/pqterm"]`, `currentUser`), `scripts/build-tauri.cjs --installer`
+  (buduje `pqterm.exe` w release, kopiuje do `src-tauri/bin/`,
+  `cargo tauri build --ignore-version-mismatches --bundles nsis --config ...`,
+  zapisuje `pqTERM-Setup-2.0.0.exe` + `.sha256`), `.github/workflows/release.yml`
+  (tag `v*` → GitHub Release). `update.rs` → `xwaytheory/pqTERM` + `pqTERM-Setup-*.exe`;
+  `install.ps1` sprawdza `pq.exe`.
+- **Dowód:** `pqTERM-Setup-2.0.0.exe` 3 857 502 B, SHA256
+  `c648deef7054a8322f47781603f5002d44a9afd54fc124ea8de620fb1b4869e3`;
+  w `installer.nsi`: `pq.exe` (main), `pqterm.exe`, `_up_\out\phone\*`, `INSTALLMODE currentUser`.
+  Testy: crates 215+1+9, src-tauri 37+2, `test:unit` 119/119.
+- **Uwagi:** `@tauri-apps/api` 2.13.0 vs `tauri` 2.11.5 / `tauri-cli` 2.11.4 —
+  build używa `--ignore-version-mismatches`; instalator nie jest podpisany
+  (SmartScreen). NIE zamontowano go na komputerze ani nie wysłano na GitHub.

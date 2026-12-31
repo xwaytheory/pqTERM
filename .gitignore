@@ -28,6 +28,7 @@ android/emu-*
 crates/target/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/bin/
 
 # skills: `.agents/skills/` is the real, portable install (commit it).
 # `.claude/skills/` holds absolute symlinks the installer creates for Claude Code —

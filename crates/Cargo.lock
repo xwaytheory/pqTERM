@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "pq-core"
-version = "1.9.5"
+version = "2.0.0"
 dependencies = [
  "regex",
  "rusqlite",
@@ -278,14 +278,14 @@ dependencies = [
 
 [[package]]
 name = "pq-voice"
-version = "1.9.5"
+version = "2.0.0"
 dependencies = [
  "pq-core",
 ]
 
 [[package]]
 name = "pq-work"
-version = "1.9.5"
+version = "2.0.0"
 dependencies = [
  "portable-pty",
  "pq-core",

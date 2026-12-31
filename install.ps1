@@ -29,7 +29,7 @@ if ($NoRun) {
 }
 Write-Host "[pqterm] instaluje w $Dir (chwile to potrwa)"
 Start-Process -FilePath $file -ArgumentList '/S', "/D=$Dir" -Wait
-$exe = Join-Path $Dir 'pqterm.exe'
+$exe = Join-Path $Dir 'pq.exe'
 if (-not (Test-Path $exe)) { throw "po instalacji brak $exe" }
 Remove-Item $file -Force -ErrorAction SilentlyContinue
 Write-Host '[pqterm] gotowe - uruchamiam pqTERM'

@@ -2,7 +2,14 @@
 
 Siatka terminali dla agentów AI na Windows. Workspace'y po lewej, 1–20 żywych TUI po prawej.
 
-**Wersja: 1.9.5** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+**Wersja: 2.0.0** (edycje: `pqTERM-pr` produkcja, `pqTERM-dev` testy)
+
+## Nowości 2.0.0
+
+- **Pełny Rust / Tauri 2, bez Electrona.** Aplikacja to teraz jeden `pq.exe` (GUI) + `pqterm.exe` (CLI) z Rust/Tauri 2. Electron (`src/main`, `src/preload`) jest usunięty.
+- **Instalator `pqTERM-Setup-2.0.0.exe`** (NSIS, per-user, bez admina) — instaluje czystą edycję `pqTERM-pr` (profil `%AppData%\pqTERM-pr`), bez dev/test i bez repo. Pobierz z GitHub Releases.
+- **Aktualizacje** (`pqterm update` / auto-updater) wskazują na `xwaytheory/pqTERM` i szukają `pqTERM-Setup-*.exe`.
+- **SmartScreen:** instalator nie ma płatnego certyfikatu, więc przy pierwszym pobraniu Windows pokaże ostrzeżenie → „Więcej informacji → Uruchom mimo to”.
 
 ## Nowości 1.9.5
 
@@ -83,9 +90,9 @@ Na razie **prywatne**. Publicznie wyjdzie dopiero gdy zdecydujesz.
 
 ---
 
-## Rust migration (WIP)
+## Rust / Tauri 2 (stan: produkcja od 2.0.0)
 
-Trwa migracja Electron → Rust (**Phase 1: plan + scaffold**). Electron nadal jest produkcją.
+Aplikacja działa w całości na Rust / Tauri 2 (`src-tauri/`, `crates/`). Opisy Electrona poniżej są historyczne.
 
 - Plan: [docs/MIGRATION-RUST.md](docs/MIGRATION-RUST.md)
 - Workspace: crates/ (pq-work, pq-voice, pq-core)
@@ -115,7 +122,7 @@ Bez Node.js, bez gita, bez repo; profil to wyłącznie `%AppData%\pqTERM-pr`. Ka
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xwaytheory/pqTERM/main/install.ps1))) -Dir C:\Apps\pqTERM
 ```
 
-Ręcznie pobrany `pqTERM-Setup-*.exe` pokaże SmartScreen (plik z internetu, certyfikat własny bez reputacji) — wtedy `Unblock-File .\pqTERM-Setup-*.exe` albo „Uruchom mimo to" raz.
+Ręcznie pobrany `pqTERM-Setup-*.exe` (np. `pqTERM-Setup-2.0.0.exe`) pokaże SmartScreen (plik z internetu, bez certyfikatu) — wtedy „Więcej informacji → Uruchom mimo to” raz. Instalator jest per-user (`currentUser`) i instaluje wyłącznie edycję `pqTERM-pr` (`pq.exe` + `pqterm.exe`).
 
 ## Nowy komputer (instalacja od zera)
 
