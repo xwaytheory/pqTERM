@@ -21,6 +21,7 @@ pub trait BrowserBackend: Send + Sync {
     async fn snapshot(&self, max_chars: usize) -> Result<String, String>;
     async fn click(&self, ref_id: &str) -> Result<String, String>;
     async fn type_text(&self, ref_id: &str, text: &str) -> Result<String, String>;
+    async fn insert_text(&self, text: &str) -> Result<String, String>;
     async fn press(&self, key: &str) -> Result<String, String>;
     async fn wait_text(&self, needle: &str, timeout_ms: u64) -> Result<bool, String>;
     async fn eval(&self, js: &str) -> Result<Value, String>;
@@ -605,6 +606,12 @@ impl BrowserBackend for CdpBrowserBackend {
         if v.as_str() != Some("ok") {
             return Err("nie znaleziono elementu (zrób snapshot)".to_string());
         }
+        self.command("Input.insertText", json!({ "text": text }))
+            .await?;
+        Ok("ok".to_string())
+    }
+
+    async fn insert_text(&self, text: &str) -> Result<String, String> {
         self.command("Input.insertText", json!({ "text": text }))
             .await?;
         Ok("ok".to_string())

@@ -9,7 +9,7 @@ import {
   UI_FONT_MIN,
   type ModeShortcut
 } from '../../../shared/types'
-import { isTauriHost, paneGetModePrompts, type ModePrompts } from '../lib/tauriBridge'
+import { paneGetModePrompts, type ModePrompts } from '../lib/tauriBridge'
 import NotificationsPanel from './NotificationsPanel'
 import ProvidersPanel from './ProvidersPanel'
 import RemotePanel from './RemotePanel'
@@ -65,14 +65,12 @@ export default function SettingsModal({ snap, onClose }: { snap: AppSnapshot; on
   const [promptErr, setPromptErr] = useState('')
   const dialog = useRef<HTMLDivElement>(null)
   const ui = snap.ui
-  const tauri = isTauriHost()
 
   useEffect(() => {
     setPlanDirDraft(ui.planDir ?? '')
   }, [ui.planDir])
 
   useEffect(() => {
-    if (!tauri) return
     let cancelled = false
     setPromptErr('')
     void paneGetModePrompts(snap.activeWorkspaceId ?? undefined)
@@ -85,7 +83,7 @@ export default function SettingsModal({ snap, onClose }: { snap: AppSnapshot; on
     return () => {
       cancelled = true
     }
-  }, [tauri, snap.activeWorkspaceId, ui.planDir])
+  }, [snap.activeWorkspaceId, ui.planDir])
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -249,9 +247,8 @@ export default function SettingsModal({ snap, onClose }: { snap: AppSnapshot; on
                 rozmiar czcionki przelicza siatkę i wymusza przemalowanie terminala — CLI dostaje
                 nowy rozmiar od razu.
               </p>
-              {tauri ? (
-                <>
-                  <label className="f">SKRÓT PRZEŁĄCZANIA TRYBÓW (BUILD / PLAN)</label>
+              <>
+                <label className="f">SKRÓT PRZEŁĄCZANIA TRYBÓW (BUILD / PLAN)</label>
                   <div className="chips">
                     {MODE_SHORTCUTS.map((id) => (
                       <button
@@ -338,8 +335,7 @@ export default function SettingsModal({ snap, onClose }: { snap: AppSnapshot; on
                       <p className="hint">ładowanie…</p>
                     ) : null}
                   </details>
-                </>
-              ) : null}
+              </>
             </>
           ) : null}
 

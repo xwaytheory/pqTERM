@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { PqAPI } from '../../../preload/index'
+import type { PqAPI } from '../../../shared/pqApi'
 import { formatDroppedPaths, pathShellForPane, pickDropTarget } from './dropPaths'
 import type {
   AgentMode,
@@ -33,8 +33,7 @@ function fire(cmd: string, args?: Record<string, unknown>): void {
 }
 
 /** listen() resolves asynchronously; a disposed subscription unregisters on arrival. */
-// PqAPI's unsubscribe type leaks Electron's `ipcRenderer.removeListener` return;
-// the contract only cares that calling it detaches the listener.
+// PqAPI's unsubscribe only promises that calling it detaches the listener.
 type Unsub = ReturnType<PqAPI['state']['onChange']>
 
 function subscribe<T>(event: string, cb: (payload: T) => void): Unsub {
@@ -508,7 +507,7 @@ export function onCliUpdate(cb: (snap: CliUpdateSnapshot) => void): () => void {
   return () => unsub()
 }
 
-/** Tauri-only subscription for `pane:quota`; Electron has no quota banner. */
+/** Subscription for `pane:quota`. */
 export function onPaneQuota(cb: (p: PaneQuotaEvent) => void): () => void {
   if (!isTauriHost()) return () => {}
   const unsub = subscribe<PaneQuotaEvent>('pane:quota', (p) => {
@@ -593,7 +592,7 @@ function installModeShortcut(): void {
   window.addEventListener('keydown', onModeShortcut, true)
 }
 
-/** Install `window.pq` only inside the Tauri webview; Electron preload stays untouched. */
+/** Install `window.pq` inside the Tauri webview. */
 export function installTauriBridge(): void {
   if (typeof window === 'undefined' || window.pq || !isTauriHost()) return
   const pq = createBridge()
@@ -702,6 +701,94 @@ export const browser = {
     })
     return () => unsub()
   }
+}
+
+export interface BrainChangeEvent {
+  paneId: string
+  round: number
+  maxRounds: number
+  paused: boolean
+  lastDirectiveKind?: string
+  lastDirectivePayload?: string
+  repeatedErrorCount?: number
+  decision?: string
+  site?: string
+  orchestrator?: boolean
+  workspaceId?: string
+  lastErrorSig?: string | null
+}
+
+export interface BrainSendResult {
+  reply: string
+  directive: string
+  payload: string
+  site: string
+  round: number
+  maxRounds: number
+  decision: string
+  reminder: string
+  paused: boolean
+}
+
+/** Tauri-only: enable/disable WebOrchestrator or change its max rounds. */
+export async function paneSetOrchestrator(input: {
+  workspaceId: string
+  paneId: string
+  enabled: boolean
+  maxRounds?: number
+}): Promise<BrainChangeEvent> {
+  if (!isTauriHost()) throw new Error('tylko w hoście Tauri')
+  return call<BrainChangeEvent>('pane_set_orchestrator', { payload: input })
+}
+
+/** Tauri-only: current loop state (round, max rounds, paused, last directive). */
+export async function brainState(paneId: string): Promise<BrainChangeEvent> {
+  if (!isTauriHost()) throw new Error('tylko w hoście Tauri')
+  return call<BrainChangeEvent>('brain_state', { paneId })
+}
+
+/** Tauri-only: reset the round and error counters (UI only). */
+export async function brainReset(paneId: string): Promise<BrainChangeEvent> {
+  if (!isTauriHost()) throw new Error('tylko w hoście Tauri')
+  return call<BrainChangeEvent>('brain_reset', { paneId })
+}
+
+/** Tauri-only: pause the WebOrchestrator loop. */
+export async function brainStop(paneId: string): Promise<BrainChangeEvent> {
+  if (!isTauriHost()) throw new Error('tylko w hoście Tauri')
+  return call<BrainChangeEvent>('brain_stop', { paneId })
+}
+
+/** Tauri-only: build the compact report (`git diff --stat` + session tail). */
+export async function brainBuildAutoReport(workspaceId: string, paneId: string): Promise<string> {
+  if (!isTauriHost()) throw new Error('tylko w hoście Tauri')
+  return call<string>('brain_build_auto_report', { workspaceId, paneId })
+}
+
+/** Tauri-only: user-initiated send to the Brain (same exchange as brain ask/report). */
+export async function brainSendText(input: {
+  workspaceId: string
+  paneId: string
+  text: string
+  errorSig?: string | null
+}): Promise<BrainSendResult> {
+  if (!isTauriHost()) throw new Error('tylko w hoście Tauri')
+  return call<BrainSendResult>('brain_send_text', {
+    workspaceId: input.workspaceId,
+    paneId: input.paneId,
+    text: input.text,
+    errorSig: input.errorSig ?? null
+  })
+}
+
+/** Live `brain:changed` events (safe disposed unsubscribe on unmount). */
+export function onBrainChange(cb: (p: BrainChangeEvent) => void): () => void {
+  if (!isTauriHost()) return () => {}
+  const unsub = subscribe<BrainChangeEvent>('brain:changed', (p) => {
+    if (!p || typeof p.paneId !== 'string') return
+    cb(p)
+  })
+  return () => unsub()
 }
 
 export { isTauriHost }

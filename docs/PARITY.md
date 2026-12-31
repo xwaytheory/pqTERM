@@ -1,8 +1,31 @@
-# Electron vs Rust parity checklist
+# Rust / Tauri 2 cutover status
+
+**Status: cutover complete (2026-12-30, `dev`, checkpoint `2bb7096` + Zadanie #10).**
+
+pqTERM runs on 100% Rust / Tauri 2. The Electron layer is removed: `src/main/`,
+`src/preload/`, `pq.vite.config.ts`, `scripts/pq.cjs`, `scripts/rebuild.cjs`,
+`scripts/stamp-host.cjs`, `scripts/sign-app.cjs`, and the Electron / node-pty / ws /
+rcedit dependencies. `PqAPI` lives in `src/shared/pqApi.ts`.
+
+Launchers run `pq.exe` built with `tauri/custom-protocol`; `pqterm.exe` sits beside
+it (found via the exe directory prepended to `PATH`). `out/phone` is bundled as a
+Tauri resource (`<resource>/_up_/out/phone`) and served by `src-tauri/src/remote.rs`.
+
+## Deliberately kept
+
+- `android/` — separate Android phone/STT app.
+- `scripts/pqterm-update.cjs`, `scripts/sign-artifacts.cjs`, `scripts/selfsign.cjs`,
+  `scripts/make-shortcuts.cjs`, `scripts/new-work.cjs` — Windows install/signing/shortcut tooling.
+- `scripts/build-renderer.cjs`, `scripts/build-tauri.cjs`, `pq.renderer.vite.config.ts`,
+  `phone.vite.config.ts` — UI builds.
+- `scripts/check-version-sync.cjs`, `scripts/verify-night.cmd` — repo gates.
+- `resources/`, `build/`, `host/` (gitignored binary copies) — distribution assets.
+- `package-lock.json` was not regenerated (no `npm install`); Electron entries stay
+  stale until the next install.
+
+The table below is the historical Electron → Rust parity log (Electron column is no longer shipped).
 
 Legend: **done** / **stub** / **planned** / **electron** (still Electron-only) / **n/a**
-
-Living board — update with PORT-MAP. Electron remains production.
 
 ## Main modules (`src/main/*`)
 

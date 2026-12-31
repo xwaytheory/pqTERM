@@ -6,7 +6,7 @@ import {
   type FormEvent,
   type PointerEvent as ReactPointerEvent
 } from 'react'
-import type { AppSnapshot } from '../../../shared/types'
+import type { AppSnapshot, Workspace } from '../../../shared/types'
 import {
   browser,
   type BrowserApproval,
@@ -99,10 +99,12 @@ function rectBounds(el: HTMLElement, zoom: number): BrowserBounds {
 export default function BrowserPanel({
   modalOpen,
   zoom = 1,
+  workspaces,
   onClose
 }: {
   modalOpen: boolean
   zoom?: number
+  workspaces: Workspace[]
   onClose: () => void
 }) {
   const [status, setStatus] = useState<BrowserStatus | null>(null)
@@ -116,6 +118,7 @@ export default function BrowserPanel({
   const [busy, setBusy] = useState(false)
   const [initDone, setInitDone] = useState(false)
   const [panelWidth, setPanelWidth] = useState(loadBrowserWidth)
+  const [showDetails, setShowDetails] = useState(false)
 
   const dragRef = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null)
   const dockRef = useRef<HTMLDivElement>(null)
@@ -252,6 +255,12 @@ export default function BrowserPanel({
   useEffect(() => {
     if (url.trim()) saveBrowserUrl(url.trim())
   }, [url])
+
+  // Details change the dock height: reschedule native WebView2 bounds after layout.
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
+    return () => window.cancelAnimationFrame(id)
+  }, [showDetails])
 
   useEffect(() => {
     if (!initDone) return
@@ -427,6 +436,57 @@ export default function BrowserPanel({
   const emergency = !!status?.lock?.emergency_stop
   const holder = status?.lock?.holder ?? ''
   const profileDir = status?.profileDir ?? ''
+  const holderLabel = (() => {
+    if (!holder) return ''
+    let idx = 0
+    for (const w of workspaces) {
+      for (const p of w.panes) {
+        idx += 1
+        if (p.id === holder) {
+          const name = p.title?.trim() || p.engine || 'okno CLI'
+          return `${idx} · ${name}`
+        }
+      }
+    }
+    return 'inne okno CLI'
+  })()
+  const quickRow = (
+    <div className="browser-quick browser-quickrow" role="group" aria-label="szybkie skróty">
+      <div className="browser-quick-links">
+        {QUICK_LINKS.map((l) => (
+          <button
+            key={l.label}
+            type="button"
+            className="ghost nodrag"
+            disabled={busy}
+            title={l.url}
+            onClick={() => void goQuick(l.url)}
+          >
+            {l.label}
+          </button>
+        ))}
+      </div>
+      <div className="browser-quick-actions">
+        <button
+          type="button"
+          className="ghost browser-details-toggle nodrag"
+          aria-expanded={showDetails}
+          title="Pokaż techniczne szczegóły przeglądarki"
+          onClick={() => setShowDetails((v) => !v)}
+        >
+          {showDetails ? '▾ Szczegóły' : '▸ Szczegóły'}
+        </button>
+        <button
+          type="button"
+          className="browser-stop nodrag"
+          title="Natychmiast odcina dostęp wszystkich CLI do przeglądarki (do czasu kliknięcia Wznów)"
+          onClick={() => void stopAll()}
+        >
+          STOP
+        </button>
+      </div>
+    </div>
+  )
 
   return (
     <aside
@@ -450,9 +510,8 @@ export default function BrowserPanel({
       />
       <div className="browser-head">
         <span className="browser-title">Przeglądarka</span>
-        <span className={`browser-state${connected ? ' on' : ''}`}>
-          {connected ? 'połączona' : 'rozłączona'}
-          {backend === 'embedded' ? ' · WebView2' : backend === 'cdp' ? ' · CDP' : ''}
+        <span className={`browser-state${emergency ? ' stop' : connected ? ' on' : ''}`}>
+          {emergency ? 'Zatrzymana' : connected ? 'Połączona' : 'Rozłączona'}
         </span>
         <button className="iconx" title="zamknij panel" onClick={onClose}>
           ✕
@@ -521,25 +580,7 @@ export default function BrowserPanel({
               onChange={(e) => setUrl(e.target.value)}
             />
           </form>
-          <div className="browser-quick" role="group" aria-label="szybkie skróty">
-            {QUICK_LINKS.map((l) => (
-              <button
-                key={l.label}
-                type="button"
-                className="ghost"
-                disabled={busy}
-                title={l.url}
-                onClick={() => void goQuick(l.url)}
-              >
-                {l.label}
-              </button>
-            ))}
-          </div>
-          <div className="browser-info">
-            Wbudowana WebView2 działa w procesie bez portu debugowania, z izolowanym profilem{' '}
-            <code>browser-webview-profile</code> i bez IPC. Logowanie Google może być zablokowane
-            w WebView2 — wtedy użyj trybu zewnętrznego.
-          </div>
+          {quickRow}
           {embeddedActive && status?.title ? (
             <div className="browser-page" title={status.url}>
               {status.title} {status.url ? `· ${status.url}` : ''}
@@ -548,24 +589,7 @@ export default function BrowserPanel({
         </>
       ) : (
         <div className="browser-external">
-          <div className="browser-quick" role="group" aria-label="szybkie skróty">
-            {QUICK_LINKS.map((l) => (
-              <button
-                key={l.label}
-                type="button"
-                className="ghost"
-                disabled={busy}
-                title={l.url}
-                onClick={() => void goQuick(l.url)}
-              >
-                {l.label}
-              </button>
-            ))}
-          </div>
-          <div className="browser-info">
-            Zewnętrzny Chromium z osobnym profilem <code>browser-cdp-profile</code> i portem CDP
-            (tylko localhost). Wybierz wykrytą przeglądarkę:
-          </div>
+          {quickRow}
           <label className="browser-field">
             <span>Przeglądarka</span>
             <select
@@ -620,31 +644,56 @@ export default function BrowserPanel({
         </div>
       )}
 
-      <div className="browser-row">
-        <span className="browser-holder" title={holder || 'brak blokady'}>
-          Blokada karty: <strong>{holder || 'brak'}</strong>
-        </span>
-        <button
-          type="button"
-          className="ghost"
-          disabled={!holder}
-          onClick={() => void unlock()}
-        >
-          Odblokuj
-        </button>
-        <button type="button" className="browser-stop" title="awaryjne zatrzymanie dostępu wszystkich CLI" onClick={() => void stopAll()}>
-          STOP
-        </button>
-        {emergency ? (
-          <button type="button" className="ghost" onClick={() => void resumeAll()}>
+      {showDetails ? (
+        <div className="browser-details">
+          <div className="browser-info">
+            {mode === 'embedded' ? (
+              <>
+                Silnik: WebView2. Wbudowana WebView2 działa w procesie bez portu debugowania, z
+                izolowanym profilem <code>browser-webview-profile</code> i bez IPC. Logowanie Google
+                może być zablokowane w WebView2 — wtedy przełącz na tryb Zewnętrzna.
+              </>
+            ) : (
+              <>
+                Silnik: CDP (zewnętrzna przeglądarka). Zewnętrzny Chromium z osobnym profilem{' '}
+                <code>browser-cdp-profile</code> i portem CDP (tylko localhost).
+              </>
+            )}
+          </div>
+          {profileDir ? (
+            <div className="browser-profile" title={profileDir}>
+              profil: <code>{profileDir}</code>
+            </div>
+          ) : null}
+          <div className="browser-info">
+            <strong>Odblokuj</strong> zwalnia przeglądarkę, gdy okno CLI ją trzyma. <strong>STOP</strong>{' '}
+            natychmiast odcina dostęp wszystkim CLI do czasu kliknięcia <strong>Wznów</strong>.
+          </div>
+        </div>
+      ) : null}
+
+      {emergency ? (
+        <div className="browser-paused" role="status">
+          <span>Dostęp CLI wstrzymany</span>
+          <button type="button" className="ghost" title="Ponownie pozwala CLI korzystać z przeglądarki" onClick={() => void resumeAll()}>
             Wznów
           </button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
-      {profileDir ? (
-        <div className="browser-profile" title={profileDir}>
-          profil: <code>{profileDir}</code>
+      {holder ? (
+        <div className="browser-row">
+          <span className="browser-holder" title={holderLabel}>
+            Używana przez: <strong>{holderLabel}</strong>
+          </span>
+          <button
+            type="button"
+            className="ghost"
+            title="Zwalnia przeglądarkę, jeśli to okno CLI utknęło i blokuje ją innym"
+            onClick={() => void unlock()}
+          >
+            Odblokuj
+          </button>
         </div>
       ) : null}
 

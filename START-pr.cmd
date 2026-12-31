@@ -5,19 +5,18 @@ if not exist node_modules (
   echo [pqTERM] npm install...
   call npm install
 )
-if not exist out\renderer\index.html (
-  echo [pqTERM] build UI...
-  call npm run build
-)
-if not exist "%~dp0host\pqterm.exe" (
-  echo [pqTERM] stamp host...
-  call node "%~dp0scripts\stamp-host.cjs"
-)
-if not exist "%~dp0host\ffmpeg.dll" (
-  echo [pqTERM] stamp host dist...
-  call node "%~dp0scripts\stamp-host.cjs"
-)
 set PQ_MODE=prod
+set PQ_EDITION=
 set ELECTRON_RENDERER_URL=
-start "pqTERM-pr" "%~dp0host\pqterm.exe" "%~dp0."
-exit
+if exist "%~dp0src-tauri\target\release\pq.exe" (
+  set "PQ_EXE=%~dp0src-tauri\target\release\pq.exe"
+) else if exist "%~dp0src-tauri\target\debug\pq.exe" (
+  set "PQ_EXE=%~dp0src-tauri\target\debug\pq.exe"
+) else (
+  echo [pqTERM] build release...
+  call node "%~dp0scripts\build-tauri.cjs" --release
+  if errorlevel 1 exit /b 1
+  set "PQ_EXE=%~dp0src-tauri\target\release\pq.exe"
+)
+start "" "%PQ_EXE%"
+exit /b 0

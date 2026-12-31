@@ -1,7 +1,7 @@
 import { isRawShell, type EngineId, type ProviderInfo } from './types.ts'
 
 /**
- * Engines whose conversation pqTERM can read (src/main/session-adapters.ts).
+ * Engines whose conversation pqTERM can read (crates/pq-core/src/session_adapters.rs).
  * "Z kontekstem" stays disabled for any other source: the checkpoint would
  * carry repo state but no transcript, which reads like context and is not.
  */

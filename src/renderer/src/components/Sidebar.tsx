@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ACTIVITY_LABELS, isPaneWorking, type AppSnapshot, type BoardSnapshot, type EngineId, type PaneActivity, type Workspace } from '../../../shared/types'
 import { moveId } from '../../../shared/order'
-import { isTauriHost } from '../lib/tauriBridge'
 import EngineMark from './EngineMark'
 import EngineSwitchMenu from './EngineSwitchMenu'
 
@@ -35,7 +34,6 @@ export default function Sidebar({
   const [switching, setSwitching] = useState<Record<string, true>>({})
   const [switchNote, setSwitchNote] = useState('')
   const draggedRef = useRef(false)
-  const tauri = isTauriHost()
   const searching = q.trim().length > 0
 
   useEffect(() => {
@@ -150,9 +148,19 @@ export default function Sidebar({
     <aside className={snap.sidebarOpen ? 'sidebar' : 'sidebar collapsed'}>
       <div className="side-head">
         <span>WORKSPACES</span>
-        <button className="nodrag" onClick={onNew}>
-          + new
-        </button>
+        <span className="side-head-actions">
+          <button className="nodrag" onClick={onNew}>
+            + new
+          </button>
+          <button
+            className="nodrag"
+            title="Zwiń panel WORKSPACES"
+            aria-label="Zwiń panel WORKSPACES"
+            onClick={() => window.pq.app.toggleSidebar()}
+          >
+            «
+          </button>
+        </span>
       </div>
       <input
         className="search"
@@ -259,13 +267,18 @@ export default function Sidebar({
                     ⚙
                   </button>
                   <button
-                    className="iconx side-remove"
+                    type="button"
+                    className="iconx side-remove nodrag"
                     title={`usuń projekt ${w.title}`}
                     aria-label={`usuń projekt ${w.title}`}
+                    onMouseDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation()
                       if (window.confirm(`Usunąć projekt „${w.title}” z pqTERM i zamknąć wszystkie jego sesje CLI? Pliki na dysku pozostaną bez zmian.`)) {
-                        void window.pq.workspaces.remove(w.id)
+                        void window.pq.workspaces.remove(w.id).catch((error) => {
+                          console.error('[pqTERM] workspace remove failed', error)
+                          setSelectError('Nie udało się usunąć projektu.')
+                        })
                       }
                     }}
                   >
@@ -349,13 +362,18 @@ export default function Sidebar({
                       >
                         {p.engine ? p.title : 'idle'}
                         {p.model ? ` · ${p.model}` : ''}
-                        {tauri && p.engine && p.mode === 'plan' ? (
+                        {p.engine && p.mode === 'plan' ? (
                           <span
                             className="mode-badge plan"
                             title="tryb Plan (tylko odczyt)"
                             style={{ marginLeft: 5, padding: '0 4px', fontSize: 9, fontWeight: 700, borderRadius: 3, border: '1px solid #f5c542', color: '#f5c542' }}
                           >
                             PLAN
+                          </span>
+                        ) : null}
+                        {p.engine && p.orchestrator ? (
+                          <span className="mode-badge orch" title="WebOrchestrator włączony">
+                            ORCH
                           </span>
                         ) : null}
                         {switching[p.id] ? <span className="engine-switching"> · przełączam…</span> : null}
@@ -370,12 +388,17 @@ export default function Sidebar({
                       ) : null}
                       </span>
                       <button
-                        className="iconx side-remove"
+                        type="button"
+                        className="iconx side-remove nodrag"
                         title={`zamknij okno ${p.title} — sesja zostanie zakończona`}
                         aria-label={`zamknij okno ${p.title}`}
+                        onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation()
-                          void window.pq.workspaces.removePane(w.id, p.id)
+                          void window.pq.workspaces.removePane(w.id, p.id).catch((error) => {
+                            console.error('[pqTERM] close pane failed', error)
+                            setSelectError('Nie udało się zamknąć okna CLI.')
+                          })
                         }}
                       >
                         ×
@@ -420,7 +443,6 @@ export default function Sidebar({
                 providers={snap.providers}
                 favorites={snap.ui.favoriteEngines}
                 current={pane.engine}
-                hasHandle={Boolean(pane.sessionHandle)}
                 onPick={(engine, withContext) =>
                   void switchEngine(menu.workspaceId, menu.paneId, engine, withContext)
                 }

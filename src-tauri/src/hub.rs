@@ -206,6 +206,26 @@ pub fn pane_mode(pq: &Pq, pane_id: &str) -> pq_core::store::AgentMode {
         .unwrap_or_default()
 }
 
+pub fn pane_orchestrator(pq: &Pq, pane_id: &str) -> bool {
+    let g = pq.state.lock().unwrap_or_else(|e| e.into_inner());
+    g.workspaces
+        .iter()
+        .flat_map(|w| w.panes.iter())
+        .find(|p| p.id == pane_id)
+        .map(|p| p.orchestrator)
+        .unwrap_or(false)
+}
+
+pub fn pane_orchestrator_max_rounds(pq: &Pq, pane_id: &str) -> u32 {
+    let g = pq.state.lock().unwrap_or_else(|e| e.into_inner());
+    g.workspaces
+        .iter()
+        .flat_map(|w| w.panes.iter())
+        .find(|p| p.id == pane_id)
+        .map(|p| p.orchestrator_max_rounds)
+        .unwrap_or(pq_core::brain::BRAIN_DEFAULT_MAX_ROUNDS)
+}
+
 /// Prompt for `mode` in this pane, using the workspace cwd and `ui.planDir`.
 pub fn prompt_for_pane(pq: &Pq, pane_id: &str, mode: pq_core::store::AgentMode) -> Option<String> {
     let ctx = pane_context(pq, pane_id)?;

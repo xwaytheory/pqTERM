@@ -1,5 +1,5 @@
 @echo off
-REM verify-night.cmd - gate: version/lock sanity + cargo workspace tests + src-tauri check + npm unit
+REM verify-night.cmd - gate: version/lock sanity + cargo tests + Tauri build + npm unit
 REM No dist, no model download. Clear OK/FAIL echoes for pre-dawn checks.
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0.."
@@ -33,20 +33,33 @@ if errorlevel 1 (
 )
 
 echo.
-echo === verify-night: cargo check ^(src-tauri^) ===
+echo === verify-night: cargo test ^(src-tauri^) ===
 if not exist "src-tauri\Cargo.toml" (
-  echo SKIP: src-tauri ^(Cargo.toml not found^)
+  echo FAIL: src-tauri\Cargo.toml not found
+  exit /b 1
+)
+pushd src-tauri
+cargo test
+if errorlevel 1 (
+  popd
+  echo FAIL: cargo test ^(src-tauri^)
+  set FAIL=1
 ) else (
-  pushd src-tauri
-  cargo check
-  if errorlevel 1 (
-    popd
-    echo FAIL: cargo check ^(src-tauri^)
-    set FAIL=1
-  ) else (
-    popd
-    echo OK: cargo check ^(src-tauri^)
-  )
+  popd
+  echo OK: cargo test ^(src-tauri^)
+)
+
+echo.
+echo === verify-night: cargo build ^(src-tauri, tauri/custom-protocol^) ===
+pushd src-tauri
+cargo build --bins --features tauri/custom-protocol
+if errorlevel 1 (
+  popd
+  echo FAIL: cargo build --bins --features tauri/custom-protocol
+  set FAIL=1
+) else (
+  popd
+  echo OK: cargo build --bins --features tauri/custom-protocol
 )
 
 echo.

@@ -6,7 +6,6 @@ import {
   cliUpdateAll,
   cliUpdateCheck,
   cliUpdateRetry,
-  isTauriHost,
   onCliUpdate,
   type CliUpdateItem,
   type CliUpdateSnapshot,
@@ -15,8 +14,7 @@ import {
 
 /**
  * Engine/auth/model switches. Sits in the Settings modal (tab "silniki"); no
- * modal chrome of its own. Global CLI updater + lifecycle buttons exist only in
- * the Tauri host — Electron keeps the exact old panel.
+ * modal chrome of its own. Includes the global CLI updater + lifecycle buttons.
  */
 export default function ProvidersPanel({
   providers,
@@ -25,16 +23,14 @@ export default function ProvidersPanel({
   providers: ProviderInfo[]
   email?: string
 }) {
-  const tauri = isTauriHost()
   const [snap, setSnap] = useState<CliUpdateSnapshot | null>(null)
   const [stopRunning, setStopRunning] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    if (!tauri) return
     return onCliUpdate((next) => setSnap(next))
-  }, [tauri])
+  }, [])
 
   const running = !!snap?.running
   // live second counter for checking/running rows
@@ -95,26 +91,22 @@ export default function ProvidersPanel({
         <button className="ghost" onClick={() => void window.pq.providers.scan()}>
           re-scan
         </button>
-        {tauri ? (
-          <>
-            <button className="ghost" disabled={running} onClick={check}>
-              Sprawdź wersje
-            </button>
-            <button className="ghost" disabled={running} onClick={updateAll}>
-              Aktualizuj wszystkie
-            </button>
-            <label className="check" title="Zamyka okna działających CLI przed aktualizacją i wznawia je w tym samym wątku">
-              <input
-                type="checkbox"
-                checked={stopRunning}
-                onChange={(e) => setStopRunning(e.target.checked)}
-              />
-              Zatrzymaj otwarte i wznów po aktualizacji
-            </label>
-          </>
-        ) : null}
+        <button className="ghost" disabled={running} onClick={check}>
+          Sprawdź wersje
+        </button>
+        <button className="ghost" disabled={running} onClick={updateAll}>
+          Aktualizuj wszystkie
+        </button>
+        <label className="check" title="Zamyka okna działających CLI przed aktualizacją i wznawia je w tym samym wątku">
+          <input
+            type="checkbox"
+            checked={stopRunning}
+            onChange={(e) => setStopRunning(e.target.checked)}
+          />
+          Zatrzymaj otwarte i wznów po aktualizacji
+        </label>
       </div>
-      {tauri && snap && total > 0 ? (
+      {snap && total > 0 ? (
         <div className="cli-progress" aria-label="postęp aktualizacji CLI">
           <div className="cli-progress-head">
             <span className="cli-progress-title">
@@ -143,7 +135,7 @@ export default function ProvidersPanel({
           </div>
         </div>
       ) : null}
-      {tauri && err ? (
+      {err ? (
         <div className="hint" style={{ color: '#ff7b72', marginBottom: 8 }}>
           {err}
         </div>
@@ -155,7 +147,6 @@ export default function ProvidersPanel({
             key={p.id}
             p={p}
             email={email}
-            tauri={tauri}
             item={items.get(p.id)}
             now={now}
             onRetry={retry}
@@ -201,7 +192,6 @@ function versionPill(from?: string, to?: string): string | null {
 function ProviderCard({
   p,
   email,
-  tauri,
   item,
   now,
   onRetry,
@@ -209,7 +199,6 @@ function ProviderCard({
 }: {
   p: ProviderInfo
   email?: string
-  tauri: boolean
   item?: CliUpdateItem
   now: number
   onRetry: (id: string) => void
@@ -260,8 +249,6 @@ function ProviderCard({
           <b style={{ color: p.color }}>{p.name}</b>
           <div className="hint" style={{ marginTop: 2 }}>
             {p.vendor} · {p.resolvedPath ?? p.command}
-            {!tauri && versionFrom ? ` · v${versionFrom}` : ''}
-            {!tauri && versionTo && versionTo !== versionFrom ? ` → v${versionTo}` : ''}
           </div>
         </div>
         {pill ? <span className="cli-version-pill">{pill}</span> : null}
@@ -269,14 +256,14 @@ function ProviderCard({
         {p.detectedAuth ? <span className="badge ok">auth</span> : <span className="badge warn">no auth</span>}
         {matched ? <span className="badge ok">email match</span> : null}
       </div>
-      {tauri && active ? (
+      {active ? (
         <div className="cli-row-progress" role="progressbar" aria-label={`${p.name} w toku`}>
           <div className="cli-row-track">
             <i />
           </div>
         </div>
       ) : null}
-      {tauri && item ? (
+      {item ? (
         <div className="cli-row-status">
           <span className={statusClass(item.status)} style={statusStyle}>
             {STATUS_LABEL[item.status]}
@@ -314,7 +301,7 @@ function ProviderCard({
           ) : null}
         </div>
       ) : null}
-      {tauri && p.actions.length > 0 ? (
+      {p.actions.length > 0 ? (
         <div className="hint" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 }}>
           {p.actions.map((action) => (
             <button

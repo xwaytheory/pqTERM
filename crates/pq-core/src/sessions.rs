@@ -1045,6 +1045,23 @@ pub fn clean_pty_chunk(raw: &str) -> String {
     if !cur.is_empty() {
         lines.push(cur.trim_end().to_string());
     }
+    // Drop TUI decoration (box/block glyphs, spinner symbols) and collapse
+    // repeated spinner tokens; lines that are only noise disappear.
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter_map(|line| {
+            let stripped: String = line.chars().filter(|c| !is_ui_noise_char(*c)).collect();
+            let trimmed = stripped.trim();
+            if trimmed.is_empty() {
+                return if line.trim().is_empty() {
+                    Some(String::new())
+                } else {
+                    None
+                };
+            }
+            collapse_spinner_line(trimmed).map(|s| s.trim().to_string())
+        })
+        .collect();
     // Collapse runs of blank lines and trim outer blanks.
     let mut out: Vec<String> = Vec::new();
     let mut blank_run = 0usize;
@@ -1063,6 +1080,73 @@ pub fn clean_pty_chunk(raw: &str) -> String {
         out.pop();
     }
     out.join("\n")
+}
+
+fn is_ui_noise_char(c: char) -> bool {
+    (0x2500..=0x259F).contains(&(c as u32)) || matches!(c, '△' | '▽' | '⎘')
+}
+
+/// Collapse repeated spinner tokens (`working...working...` → `working...`).
+/// Returns `None` when the line is only spinner tokens (pure noise).
+fn collapse_spinner_line(line: &str) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut has_content = false;
+    let mut had_spinner = false;
+    while i < chars.len() {
+        if chars[i].is_alphabetic() {
+            let start = i;
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+                j += 1;
+            }
+            if j + 2 < chars.len() && chars[j] == '.' && chars[j + 1] == '.' && chars[j + 2] == '.' {
+                let token: String = chars[start..j + 3].iter().collect();
+                let mut k = j + 3;
+                loop {
+                    let mut m = k;
+                    while m < chars.len() && chars[m] == ' ' {
+                        m += 1;
+                    }
+                    if m >= chars.len() || !chars[m].is_alphabetic() {
+                        break;
+                    }
+                    let mut n = m + 1;
+                    while n < chars.len() && (chars[n].is_alphanumeric() || chars[n] == '_') {
+                        n += 1;
+                    }
+                    if n + 2 < chars.len()
+                        && chars[n] == '.'
+                        && chars[n + 1] == '.'
+                        && chars[n + 2] == '.'
+                    {
+                        let next: String = chars[m..n + 3].iter().collect();
+                        if next == token {
+                            k = n + 3;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                out.push_str(&token);
+                had_spinner = true;
+                i = k;
+                continue;
+            }
+        }
+        let c = chars[i];
+        if !c.is_whitespace() {
+            has_content = true;
+        }
+        out.push(c);
+        i += 1;
+    }
+    if had_spinner && !has_content {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Strip ESC sequences (CSI, OSC, charset designators, single-char escapes).
@@ -1463,5 +1547,22 @@ mod tests {
         // Backspace and OSC-8 hyperlink basics.
         assert_eq!(clean_pty_chunk("ab\u{8}c"), "ac");
         assert_eq!(clean_pty_chunk("\x1b[2K\x1b[1Gok"), "ok");
+    }
+
+    #[test]
+    fn clean_pty_chunk_strips_tui_noise_and_keeps_polish_errors() {
+        let raw = "▍▍▍▍▍\nworking...working...working...\n│ █ △▽ ⎘\n  │ Błąd: nie znaleziono pliku żółć  \nworking...done\n";
+        let cleaned = clean_pty_chunk(raw);
+        for glyph in ['▍', '█', '│', '△', '▽', '⎘'] {
+            assert!(!cleaned.contains(glyph), "glyph {glyph:?} left in {cleaned:?}");
+        }
+        assert!(!cleaned.contains("working...working"));
+        assert!(cleaned.contains("Błąd: nie znaleziono pliku żółć"));
+        assert!(cleaned.contains("working...done"));
+        // Polish chars survive intact.
+        let polish = "ąęćłńóśźż ĄĘĆŁŃÓŚŹŻ";
+        assert_eq!(clean_pty_chunk(polish), polish);
+        // A spinner-only line disappears completely.
+        assert_eq!(clean_pty_chunk("working...working...\nGotowe"), "Gotowe");
     }
 }

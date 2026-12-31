@@ -612,6 +612,8 @@ mod tests {
             area,
             mode: AgentMode::Build,
             browser_access: BrowserAccess::Off,
+            orchestrator: false,
+            orchestrator_max_rounds: crate::brain::BRAIN_DEFAULT_MAX_ROUNDS,
         }
     }
 

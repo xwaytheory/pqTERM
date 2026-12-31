@@ -60,6 +60,8 @@ fn sanitize_pane(p: &PaneState) -> PaneState {
         area: p.area,
         mode: p.mode,
         browser_access: p.browser_access,
+        orchestrator: p.orchestrator,
+        orchestrator_max_rounds: p.orchestrator_max_rounds,
     }
 }
 

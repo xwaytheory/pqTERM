@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { isRawShell, type EngineId, type ProviderInfo } from '../../../shared/types'
-import { canSwitchWithContext, switchTargets } from '../../../shared/engineSwitch'
-import { isTauriHost } from '../lib/tauriBridge'
+import { switchTargets } from '../../../shared/engineSwitch'
 import EngineMark from './EngineMark'
 
 /**
@@ -20,7 +19,6 @@ export default function EngineSwitchMenu({
   providers,
   favorites,
   current,
-  hasHandle,
   onPick,
   onClose
 }: {
@@ -30,20 +28,14 @@ export default function EngineSwitchMenu({
   providers: ProviderInfo[]
   favorites: readonly EngineId[]
   current: EngineId | null
-  /** pane already bound a native conversation handle (CodeBuddy can derive one) */
-  hasHandle: boolean
   onPick: (engine: EngineId, withContext: boolean) => void
   onClose: (focusAnchor?: boolean) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
-  // Electron: a readable engine without a bound handle cannot produce a
-  // checkpoint. Tauri Session Hub keeps live `pty_fallback` history for every
-  // AI engine, so any AI source can hand off context — raw shells cannot.
-  const tauri = isTauriHost()
-  const canContext = tauri
-    ? current !== null && !isRawShell(current)
-    : canSwitchWithContext(current) && (current === 'codebuddy' || hasHandle)
+  // Session Hub keeps live `pty_fallback` history for every AI engine, so any
+  // AI source can hand off context — raw shells cannot.
+  const canContext = current !== null && !isRawShell(current)
   // continuity is the reason people switch mid-task: default to it when the
   // source transcript is readable, and let the clean swap be the explicit choice
   const [withContext, setWithContext] = useState(canContext)
@@ -156,9 +148,7 @@ export default function EngineSwitchMenu({
       </div>
       <div className="engine-menu-hint">
         {withContext && canContext
-          ? tauri
-            ? 'ta sama sesja (thread_id): natywny import dla opencode/omp/codebuddy/grok, pozostałe CLI: checkpoint + plan. Proces zostanie zatrzymany.'
-            : 'OpenCode: tekst rozmowy; inne CLI: checkpoint + seed. Proces zostanie zatrzymany.'
+          ? 'ta sama sesja (thread_id): natywny import dla opencode/omp/codebuddy/grok, pozostałe CLI: checkpoint + plan. Proces zostanie zatrzymany.'
           : 'czysta sesja — nowa rozmowa w tym katalogu; bieżący proces CLI zostanie zatrzymany'}
       </div>
       {items.length === 0 ? <div className="engine-menu-empty">brak innych silników</div> : null}

@@ -123,6 +123,69 @@ impl ActiveBrowser {
     }
 }
 
+impl BrowserBackend for ActiveBrowser {
+    async fn status(&self) -> Result<Value, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::status(b).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::status(b).await,
+        }
+    }
+    async fn open(&self, url: &str) -> Result<String, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::open(b, url).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::open(b, url).await,
+        }
+    }
+    async fn snapshot(&self, max_chars: usize) -> Result<String, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::snapshot(b, max_chars).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::snapshot(b, max_chars).await,
+        }
+    }
+    async fn click(&self, ref_id: &str) -> Result<String, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::click(b, ref_id).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::click(b, ref_id).await,
+        }
+    }
+    async fn type_text(&self, ref_id: &str, text: &str) -> Result<String, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::type_text(b, ref_id, text).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::type_text(b, ref_id, text).await,
+        }
+    }
+    async fn insert_text(&self, text: &str) -> Result<String, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::insert_text(b, text).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::insert_text(b, text).await,
+        }
+    }
+    async fn press(&self, key: &str) -> Result<String, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::press(b, key).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::press(b, key).await,
+        }
+    }
+    async fn wait_text(&self, needle: &str, timeout_ms: u64) -> Result<bool, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::wait_text(b, needle, timeout_ms).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::wait_text(b, needle, timeout_ms).await,
+        }
+    }
+    async fn eval(&self, js: &str) -> Result<Value, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::eval(b, js).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::eval(b, js).await,
+        }
+    }
+    async fn screenshot_png_b64(&self) -> Result<String, String> {
+        match self {
+            ActiveBrowser::Cdp(b) => BrowserBackend::screenshot_png_b64(b).await,
+            ActiveBrowser::Embedded(b) => BrowserBackend::screenshot_png_b64(b).await,
+        }
+    }
+}
+
 pub struct BrowserHub {
     pub app: AppHandle,
     pub backend: Mutex<Option<ActiveBrowser>>,
@@ -270,7 +333,7 @@ impl BrowserHub {
         }
     }
 
-    fn backend(&self) -> Option<ActiveBrowser> {
+    pub(crate) fn backend(&self) -> Option<ActiveBrowser> {
         self.backend
             .lock()
             .unwrap_or_else(|e| e.into_inner())

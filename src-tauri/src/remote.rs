@@ -629,11 +629,26 @@ impl RemoteManager {
         if path == "/ping" || path == "/health" {
             return text_resp(200, "text/plain", b"pq");
         }
-        // bundled phone UI
-        let root = self
-            .app
-            .path()
-            .resolve("ui", tauri::path::BaseDirectory::Resource)
+        // bundled phone UI: Tauri copies `../out/phone` to `<resource>/_up_/out/phone`;
+        // older bundles used `<resource>/ui`; dev checkouts keep it in `out/phone`.
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Ok(res) = self.app.path().resource_dir() {
+            roots.push(res.join("ui"));
+            roots.push(res.join("_up_").join("out").join("phone"));
+            roots.push(res.join("out").join("phone"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                roots.push(dir.join("out").join("phone"));
+                if let Some(root) = dir.ancestors().nth(3) {
+                    roots.push(root.join("out").join("phone"));
+                }
+            }
+        }
+        let root = roots
+            .iter()
+            .find(|p| p.join("index.html").exists())
+            .cloned()
             .unwrap_or_default();
         let decoded = percent_encoding::percent_decode_str(path)
             .decode_utf8_lossy()

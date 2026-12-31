@@ -2281,3 +2281,64 @@ Rekomendacje MAJOR — świadomie niewdrożone: P1 noticeTail stale; P2 resume-c
   kill) i `RunEvent::Exit`. Pozwolą wskazać, czy blokada jest w rendererze, w
   zamknięciu okna, czy w sprzątaniu PTY.
 - `cargo check --bins --features tauri/custom-protocol` OK.
+
+## Przyczyna: krzyżyk nie zamyka okna, gdy panel przeglądarki jest otwarty (2026-12-30, `dev`)
+
+- **Przyczyna:** `close-debug.log` pokazał `window_close: invoked` → `main window missing`.
+  Tauri 2.11 `get_webview_window("main")` zwraca `None`, gdy okno ma dodatkowy webview
+  z innym labelem (`is_webview_window()` wymaga, by wszystkie webview okna miały label okna).
+  Wbudowana przeglądarka dodaje dziecku okna `main` webview `browser` (`window.add_child`),
+  więc `get_webview_window("main")` zawodził, dopóki panel przeglądarki był otwarty.
+  Ten sam błąd dotykał minimalizacji, maksymalizacji i `window_set_title`.
+- **Zmiany:** `cmd.rs` i `lib.rs` — operacje na oknie przez `app.get_window("main")`
+  (`close`, `minimize`, `maximize`, `unmaximize`, `is_maximized`, `set_title`, `is_focused`,
+  `is_visible`, `show`, `set_focus`), zoom przez `app.get_webview("main").set_zoom`.
+  Usunięte tymczasowe logi `close-debug.log` (diagnostyka z poprzedniego wpisu).
+- **Dowód:** `cargo check --bins --features tauri/custom-protocol --target-dir target/verify` OK.
+- **Czego nie sprawdzono:** zamknięcia okna w działającej aplikacji (wymaga zamknięcia
+  działającego `pq.exe` i restartu `START-dev.cmd`).
+
+## WebOrch 1-klik + czyszczenie szumu TUI (2026-12-30, `dev`, #12.1)
+
+- **Limity:** `BRAIN_DEFAULT_MAX_ROUNDS` 5 → 25, `BRAIN_MAX_ROUNDS_LIMIT` 20 → 50
+  (`crates/pq-core/src/brain.rs`), testy `store.rs` zaktualizowane; pole
+  `orchestrator_max_rounds` w `pq-state.json` nadal `#[serde(default)]`.
+- **UI (`TerminalPane.tsx`, `styles.css`):** przycisk `WebOrch` z kropką
+  (zielona aktywny, bursztynowa czeka `ask_user`, bez licznika rund). Włączenie
+  przy `browserAccess` off/read-only pokazuje propozycję „Włączyć dostęp do AI Studio?"
+  [Full] [Ask] [Anuluj] (jeden klik ustawia dostęp + orchestrator). Po włączeniu
+  pasek „Wpisz cel…" [Start] [×] wysyła kontrakt wykonawcy + `---` + cel jednym
+  `paneSendPrompt` (bracketed paste + Enter). Aktywny pasek: kropka ● WebOrch
+  (status) | Raport | Stop; pasek raportu z podglądem i Wyślij bez zmian.
+  `maxRounds` select, „Powiadom CLI", Reset, Zwiń usunięte. Reset/Wznów/Kontynuuj
+  tylko w banerze stopu/done; komunikaty bezpiecznika po polsku.
+- **TUI:** `clean_pty_chunk` (`crates/pq-core/src/sessions.rs`) usuwa glify
+  0x2500..=0x259F, △, ▽, ⎘, zwija powtarzane tokeny `working...` i odrzuca linie
+  będące samym spinnerem; zachowuje polskie znaki i błędy. Test w `sessions.rs`.
+- **Raport:** `session_tail` (`src-tauri/src/cmd.rs`) przepuszcza teksty z
+  SessionStore przez `clean_pty_chunk` i pomija linie z < 3 znakami alfanumerycznymi.
+- **×(audyt read-only):** okno — `window_close` używa już `get_window("main")`
+  (wcześniejsza poprawka w tym samym dniu); pane — `workspace_remove_pane` →
+  `pty::kill_pane` wysyła tylko Ctrl+C/Ctrl+\ i porzuca handle zadania, bez
+  `taskkill /T /F` ani jawnego `child.kill()`, więc drzewo procesów może zostać;
+  `AGENTS.md` — brak diffu.
+
+## Zabijanie drzewa procesów pane'a (2026-12-30, `dev`, #12.2)
+
+- **Audyt `get_webview_window`:** brak użyć w `src-tauri/src`; okno (`close`, `minimize`,
+  `maximize`, `unmaximize`, `is_maximized`, `set_title`, `is_focused`, `is_visible`,
+  second-instance focus) przez `get_window("main")`, zoom przez `get_webview("main")`.
+- **Zmiany (`src-tauri/src/pty.rs`):** `Session` trzyma `killer` z `clone_killer()`.
+  `kill_pane` zdejmuje sesję z mapy pod krótką blokadą (potem bez locka), wysyła
+  Ctrl+C/Ctrl+\, woła `kill_process_tree(pid)` (`taskkill /T /F /PID`, ukryte okno,
+  null stdio, czeka max 3 s; strażnik `should_kill_pid` blokuje PID 0 i własny PID),
+  potem jawnie `killer.kill()` i upuszcza master/writer/handle. `kill_all` używa tej
+  samej ścieżki. Testy: `should_kill_pid_guards_zero_and_self`,
+  `taskkill_args_use_tree_and_force`.
+- **Renderer:** `TerminalPane.tsx` i `Sidebar.tsx` — przyciski × mają `type="button"`,
+  `nodrag`, `onMouseDown` stopPropagation; błąd `removePane`/`remove` w Sidebarze
+  logowany i pokazany w `selectError` (DeckScreen już łapał błąd).
+- **Dowód:** `cargo test --workspace` (crates) OK, `cargo test` (src-tauri) 37+2 OK,
+  `build-renderer` OK, `cargo build --target-dir target/verify` OK.
+- **Czego nie sprawdzono:** realnego zamknięcia pane'a z drzewem procesów w działającej
+  aplikacji (wymaga restartu `pq.exe`).

@@ -2,7 +2,7 @@
 //! Talks HTTP to the per-instance loopback bridge using `PQ_BRIDGE` + `PQ_TOKEN`.
 
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -116,6 +116,71 @@ fn print_reply(r: Reply, print_text_field: Option<&str>) -> i32 {
 fn take_flag(args: &[String], name: &str) -> Option<String> {
     let idx = args.iter().position(|a| a == name)?;
     args.get(idx + 1).cloned()
+}
+
+pub(crate) const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+fn read_limited<R: Read>(mut r: R) -> Result<String, String> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = r.read(&mut chunk).map_err(|e| format!("błąd odczytu: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() + n > MAX_TEXT_BYTES {
+            return Err("treść przekracza limit 64 KB".to_string());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    String::from_utf8(buf).map_err(|_| "treść nie jest UTF-8".to_string())
+}
+
+/// Read text from `--stdin`, `--file <path>` or remaining positional words.
+/// Value flags listed in `skip_value_flags` are ignored (with their value).
+fn load_text_input(rest: &[String], skip_value_flags: &[&str]) -> Result<String, String> {
+    let mut use_stdin = false;
+    let mut file: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a == "--stdin" {
+            use_stdin = true;
+            i += 1;
+            continue;
+        }
+        if a == "--file" {
+            let Some(p) = rest.get(i + 1) else {
+                return Err("brak ścieżki po --file".to_string());
+            };
+            file = Some(p.clone());
+            i += 2;
+            continue;
+        }
+        if skip_value_flags.contains(&a.as_str()) {
+            i += 2;
+            continue;
+        }
+        if a.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        positional.push(a.clone());
+        i += 1;
+    }
+    if use_stdin && file.is_some() {
+        return Err("użyj --stdin albo --file, nie obu".to_string());
+    }
+    if use_stdin {
+        return read_limited(std::io::stdin().lock());
+    }
+    if let Some(p) = file {
+        let f = std::fs::File::open(&p)
+            .map_err(|e| format!("nie można otworzyć pliku {p}: {e}"))?;
+        return read_limited(f);
+    }
+    Ok(positional.join(" "))
 }
 
 fn placeholders(rest: &[String], skip_flags: &[&str]) -> String {
@@ -301,10 +366,24 @@ fn run_cli(args: &[String]) -> i32 {
                 }
                 "type" => {
                     let Some(r) = rest.first() else {
-                        eprintln!("użycie: pqterm browser type <ref> <text>");
+                        eprintln!("użycie: pqterm browser type <ref> [--stdin | --file <path> | <text>]");
                         return 2;
                     };
-                    let text = rest.get(1..).unwrap_or(&[]).join(" ");
+                    let tail = rest.get(1..).unwrap_or(&[]);
+                    let has_source = tail
+                        .iter()
+                        .any(|a| a == "--stdin" || a == "--file");
+                    if !has_source && tail.is_empty() {
+                        eprintln!("użycie: pqterm browser type <ref> [--stdin | --file <path> | <text>]");
+                        return 2;
+                    }
+                    let text = match load_text_input(tail, &[]) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            eprintln!("pqterm: {e}");
+                            return 2;
+                        }
+                    };
                     ("/browser/type", json!({"ref": r, "text": text}))
                 }
                 "press" => {
@@ -344,6 +423,58 @@ fn run_cli(args: &[String]) -> i32 {
                 print_reply(joined(http("POST", path, Some(&body))), None)
             }
         }
+        Some("brain") => match args.get(1).map(String::as_str) {
+            Some("ask") => {
+                let rest = args.get(2..).unwrap_or(&[]);
+                let text = match load_text_input(rest, &[]) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("pqterm: {e}");
+                        return 2;
+                    }
+                };
+                if text.trim().is_empty() {
+                    eprintln!("użycie: pqterm brain ask [--stdin | --file <path> | <text>]");
+                    return 2;
+                }
+                print_reply(
+                    joined(http("POST", "/brain/ask", Some(&json!({"text": text})))),
+                    Some("reply"),
+                )
+            }
+            Some("report") => {
+                let rest = args.get(2..).unwrap_or(&[]);
+                let error_sig = take_flag(rest, "--error-sig");
+                let text = match load_text_input(rest, &["--error-sig"]) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("pqterm: {e}");
+                        return 2;
+                    }
+                };
+                if text.trim().is_empty() {
+                    eprintln!("użycie: pqterm brain report [--stdin | --file <path> | <text>] [--error-sig <sig>]");
+                    return 2;
+                }
+                let mut body = json!({"text": text});
+                if let Some(sig) = error_sig {
+                    body["errorSig"] = json!(sig);
+                }
+                print_reply(
+                    joined(http("POST", "/brain/report", Some(&body))),
+                    Some("reply"),
+                )
+            }
+            Some("state") => print_reply(joined(http("GET", "/brain/state", None)), None),
+            Some("stop") => print_reply(
+                joined(http("POST", "/brain/stop", Some(&json!({})))),
+                None,
+            ),
+            _ => {
+                eprintln!("użycie: pqterm brain ask|report|state|stop ...");
+                2
+            }
+        },
         Some("mcp") => run_mcp(),
         _ => {
             eprintln!(
@@ -352,7 +483,8 @@ fn run_cli(args: &[String]) -> i32 {
                  \x20      pqterm memory search <query> [--limit N] | memory window <event_id> [--radius N]\n\
                  \x20      pqterm brief get | brief update --goal ...\n\
                  \x20      pqterm mode get | mode set <plan|build>\n\
-                 \x20      pqterm browser status|open|snapshot|click|type|press <Enter|Ctrl+Enter|...>|wait-text|eval|screenshot|unlock ...\n\
+                 \x20      pqterm browser status|open|snapshot|click|type <ref> [--stdin|--file <path>|<text>]|press <Enter|Ctrl+Enter|...>|wait-text|eval|screenshot|unlock ...\n\
+                 \x20      pqterm brain ask|report [--stdin|--file <path>|<text>] [--error-sig <sig>] | brain state | brain stop\n\
                  \x20      pqterm mcp  (MCP JSON-RPC 2.0 po stdio)"
             );
             2
@@ -386,6 +518,8 @@ fn mcp_tool_route(name: &str, args: &Value) -> Option<(&'static str, &'static st
         "browser_eval" => Some(("POST", "/browser/eval", a)),
         "browser_screenshot" => Some(("POST", "/browser/screenshot", a)),
         "browser_unlock" => Some(("POST", "/browser/unlock", a)),
+        "brain_ask" => Some(("POST", "/brain/ask", a)),
+        "brain_report" => Some(("POST", "/brain/report", a)),
         _ => None,
     }
 }
@@ -489,6 +623,38 @@ fn run_mcp() -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_limited_enforces_64kb_and_utf8() {
+        let ok = format!("zażółć {}", "x".repeat(100));
+        assert_eq!(read_limited(ok.as_bytes()).unwrap(), ok);
+        let exact = vec![b'a'; MAX_TEXT_BYTES];
+        assert_eq!(read_limited(&exact[..]).unwrap().len(), MAX_TEXT_BYTES);
+        let over = vec![b'a'; MAX_TEXT_BYTES + 1];
+        assert!(read_limited(&over[..]).unwrap_err().contains("64 KB"));
+        assert!(read_limited(&[0xffu8, 0xfe][..]).is_err());
+    }
+
+    #[test]
+    fn load_text_input_joins_words_and_skips_value_flags() {
+        let args = vec![
+            "RAPORT".to_string(),
+            "OK".to_string(),
+            "--error-sig".to_string(),
+            "boom".to_string(),
+            "koniec".to_string(),
+        ];
+        assert_eq!(
+            load_text_input(&args, &["--error-sig"]).unwrap(),
+            "RAPORT OK koniec"
+        );
+        assert_eq!(take_flag(&args, "--error-sig").as_deref(), Some("boom"));
+    }
 }
 
 fn main() {

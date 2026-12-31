@@ -34,14 +34,21 @@ import { areaStyle } from '../../../shared/grid'
 import { paneUnderMin } from '../../../shared/term-geometry'
 import { formatDroppedPaths, pathShellForPane, quotePath } from '../lib/dropPaths'
 import {
+  brainBuildAutoReport,
+  brainReset,
+  brainSendText,
+  brainState,
+  brainStop,
   browser,
-  isTauriHost,
+  onBrainChange,
   onPaneQuota,
   onPaneSwitchResult,
   paneGetModePrompts,
   paneRepasteBrief,
   paneSendPrompt,
   paneSetMode,
+  paneSetOrchestrator,
+  type BrainChangeEvent,
   type PaneSwitchResultEvent
 } from '../lib/tauriBridge'
 import EngineMark from './EngineMark'
@@ -222,12 +229,20 @@ function TerminalPane({
   const [accessError, setAccessError] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<{ mode: string } | null>(null)
   const browserNoticeShownRef = useRef(false)
+  const [brain, setBrain] = useState<BrainChangeEvent | null>(null)
+  const [brainBusy, setBrainBusy] = useState(false)
+  const [orchPendingGoal, setOrchPendingGoal] = useState(false)
+  const [orchGoal, setOrchGoal] = useState('')
+  const [orchAccessAsk, setOrchAccessAsk] = useState(false)
+  const [brainReportOpen, setBrainReportOpen] = useState(false)
+  const [brainReport, setBrainReport] = useState('')
+  const [brainTurnEnded, setBrainTurnEnded] = useState(false)
+  const [brainDismissed, setBrainDismissed] = useState('')
   // OpenCode behaviour: toggling BUILD/PLAN only switches the mode; the mode
   // prompt is bundled with the first user message sent through this bar.
   const [modePendingPrompt, setModePendingPrompt] = useState(false)
   const [modePendingInput, setModePendingInput] = useState('')
   const [switchResult, setSwitchResult] = useState<PaneSwitchResultEvent | null>(null)
-  const tauri = isTauriHost()
   const inputRef = useRef<HTMLInputElement>(null)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(pane.title)
@@ -252,6 +267,243 @@ function TerminalPane({
   }, [pane.id, pane.engine])
 
   const paneMode: AgentMode = pane.mode === 'plan' ? 'plan' : 'build'
+  const orchestratorOn = Boolean(pane.orchestrator)
+  const brainRound = brain?.round ?? 0
+  const brainMax = brain?.maxRounds ?? pane.orchestratorMaxRounds ?? 25
+  const browserAccessNow = pane.browserAccess ?? 'off'
+  const brainBrowserBlocked = browserAccessNow === 'off' || browserAccessNow === 'read-only'
+  const prevActivityKindRef = useRef<string | undefined>(undefined)
+
+  // Live WebOrch state: initial load per pane + `brain:changed` subscription.
+  useEffect(() => {
+    setBrain(null)
+    setBrainReportOpen(false)
+    setBrainReport('')
+    setBrainTurnEnded(false)
+    setBrainDismissed('')
+    setOrchAccessAsk(false)
+    prevActivityKindRef.current = undefined
+    if (!pane.orchestrator) return
+    let alive = true
+    void brainState(pane.id)
+      .then((st) => {
+        if (alive) setBrain((cur) => cur ?? st)
+      })
+      .catch((err) => {
+        if (alive) {
+          setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      })
+    return () => {
+      alive = false
+    }
+  }, [pane.id, pane.orchestrator])
+
+  useEffect(() => {
+    return onBrainChange((ev) => {
+      if (ev.paneId !== pane.id) return
+      setBrain((cur) => ({ ...(cur ?? {}), ...ev }))
+      setBrainDismissed('')
+    })
+  }, [pane.id])
+
+  // Auto-proposal only: when CLI activity leaves `running`, highlight the
+  // report button. Never sends anything without a user click.
+  useEffect(() => {
+    const kind = activity?.kind
+    const prev = prevActivityKindRef.current
+    prevActivityKindRef.current = kind
+    if (!pane.orchestrator) {
+      setBrainTurnEnded(false)
+      return
+    }
+    if (kind === 'running') {
+      setBrainTurnEnded(false)
+      return
+    }
+    if (prev === 'running') setBrainTurnEnded(true)
+  }, [activity?.kind, pane.orchestrator])
+
+  async function setOrchestrator(enabled: boolean): Promise<void> {
+    setAccessError(null)
+    setBrainBusy(true)
+    try {
+      const res = await paneSetOrchestrator({
+        workspaceId,
+        paneId: pane.id,
+        enabled
+      })
+      setBrain((cur) => ({ ...(cur ?? {}), ...res }))
+      if (enabled) {
+        setOrchPendingGoal(true)
+      } else {
+        setOrchPendingGoal(false)
+        setOrchGoal('')
+        setOrchAccessAsk(false)
+      }
+    } catch (err) {
+      setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBrainBusy(false)
+    }
+  }
+
+  function toggleOrchestrator(): void {
+    if (pane.orchestrator) {
+      void setOrchestrator(false)
+      return
+    }
+    if (brainBrowserBlocked) {
+      setAccessError(null)
+      setOrchAccessAsk(true)
+      return
+    }
+    void setOrchestrator(true)
+  }
+
+  async function confirmOrchAccess(access: 'full' | 'ask'): Promise<void> {
+    setOrchAccessAsk(false)
+    setAccessError(null)
+    setBrainBusy(true)
+    try {
+      await browser.setAccess(workspaceId, pane.id, access)
+      const res = await paneSetOrchestrator({
+        workspaceId,
+        paneId: pane.id,
+        enabled: true
+      })
+      setBrain((cur) => ({ ...(cur ?? {}), ...res }))
+      setOrchPendingGoal(true)
+    } catch (err) {
+      setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBrainBusy(false)
+    }
+  }
+
+  function orchestratorContract(): string {
+    const modeName = paneMode === 'plan' ? 'PLAN' : 'BUILD'
+    return (
+      `KONTRAKT WYKONAWCY WebOrchestrator (tryb ${modeName}, runda 0/${brainMax}): wykonujesz tylko jedno zadanie naraz z najnowszego znacznika [[NEXT_TASK]] od Mozgu i nie planujesz samowolnie dalszych krokow. ` +
+      `Po kazdym zadaniu wysylasz zwiezly raport przez \`pqterm brain report\` i czekasz na kolejne polecenie. ` +
+      `Na [[ASK_USER]] zatrzymujesz sie natychmiast i pokazujesz pytanie uzytkownikowi. Na [[DONE]] konczysz petle i podsumowujesz wynik. Nie czytasz ani nie wysylasz sekretow.`
+    )
+  }
+
+  async function startOrchGoal(): Promise<void> {
+    const goal = orchGoal.trim()
+    if (!goal) return
+    const ok = await pasteToCli(
+      `${orchestratorContract()}\n\n---\n\n${goal}`,
+      'nie udało się wysłać celu do PTY — sprawdź, czy CLI działa.'
+    )
+    if (ok) {
+      setOrchPendingGoal(false)
+      setOrchGoal('')
+    }
+  }
+
+  function pasteToCli(text: string, failMsg: string): Promise<boolean> {
+    setAccessError(null)
+    return paneSendPrompt(pane.id, text)
+      .then((ok) => {
+        if (!ok) setAccessError(`WebOrch: ${failMsg}`)
+        return ok
+      })
+      .catch((err) => {
+        setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+        return false
+      })
+  }
+
+  async function buildReport(): Promise<void> {
+    setAccessError(null)
+    setBrainBusy(true)
+    try {
+      const text = await brainBuildAutoReport(workspaceId, pane.id)
+      setBrainReport(text)
+      setBrainReportOpen(true)
+    } catch (err) {
+      setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBrainBusy(false)
+    }
+  }
+
+  async function sendReport(): Promise<void> {
+    const text = brainReport.trim()
+    if (!text) return
+    setAccessError(null)
+    setBrainBusy(true)
+    try {
+      const res = await brainSendText({ workspaceId, paneId: pane.id, text })
+      setBrain((cur) => ({
+        ...(cur ?? {}),
+        paneId: pane.id,
+        round: res.round,
+        maxRounds: res.maxRounds,
+        paused: res.paused,
+        lastDirectiveKind: res.directive,
+        lastDirectivePayload: res.payload,
+        decision: res.decision,
+        site: res.site
+      }))
+      setBrainDismissed('')
+      setBrainReportOpen(false)
+      setBrainReport('')
+      setBrainTurnEnded(false)
+    } catch (err) {
+      setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBrainBusy(false)
+    }
+  }
+
+  async function resetBrainLoop(): Promise<void> {
+    setAccessError(null)
+    setBrainBusy(true)
+    try {
+      const st = await brainReset(pane.id)
+      setBrain((cur) => ({ ...(cur ?? {}), ...st }))
+      setBrainDismissed('')
+      setBrainReportOpen(false)
+      setBrainTurnEnded(false)
+    } catch (err) {
+      setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBrainBusy(false)
+    }
+  }
+
+  async function stopBrainLoop(): Promise<void> {
+    setAccessError(null)
+    setBrainBusy(true)
+    try {
+      const st = await brainStop(pane.id)
+      setBrain((cur) => ({ ...(cur ?? {}), ...st }))
+    } catch (err) {
+      setAccessError(`WebOrch: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBrainBusy(false)
+    }
+  }
+
+  const stopReason =
+    brain?.decision === 'stop_max_rounds'
+      ? `Zatrzymano bezpiecznikiem rund (${brainRound}/${brainMax}) — kliknij Kontynuuj, aby iść dalej.`
+      : brain?.decision === 'stop_repeated_error'
+        ? 'Zatrzymano: AI Studio dało 2 identyczne błędy z rzędu — sprawdź CLI i kliknij Kontynuuj.'
+        : brain?.decision === 'stop_paused'
+          ? 'Zatrzymano: pętla wstrzymana (Stop).'
+          : null
+  const brainKind = brain?.lastDirectiveKind ?? ''
+  const brainAwaitingUser = brainKind === 'ask_user'
+  const brainPayload = brain?.lastDirectivePayload ?? ''
+  const brainBannerKey = `${brainKind}:${brain?.decision ?? ''}:${brainRound}:${brainPayload}`
+  const showDirectiveBanner =
+    orchestratorOn && !stopReason && brainDismissed !== brainBannerKey &&
+    (brainKind === 'next_task' || brainKind === 'ask_user' || brainKind === 'done')
+  const showStopBanner = orchestratorOn && Boolean(stopReason) && brainDismissed !== brainBannerKey
 
   async function applyMode(mode: AgentMode, inject = false): Promise<void> {
     setModeNote(null)
@@ -382,12 +634,11 @@ function TerminalPane({
   }, [pane.engine])
 
   useEffect(() => {
-    if (!tauri) return
     return onPaneSwitchResult((r) => {
       if (r.paneId !== pane.id) return
       setSwitchResult(r)
     })
-  }, [pane.id, tauri])
+  }, [pane.id])
 
   async function copyModePrompt(mode: AgentMode): Promise<void> {
     try {
@@ -485,7 +736,7 @@ function TerminalPane({
     }
     term.options.linkHandler = { activate: openLink, allowNonHttpProtocols: false }
     term.loadAddon(new WebLinksAddon(openLink))
-    // Clipboard: Electron has no context menu and the browser paste never
+    // Clipboard: Tauri has no context menu and the browser paste never
     // reaches the pty reliably — handle it explicitly via main-process
     // clipboard (no permission prompts) + xterm paste (bracketed-paste aware).
     term.attachCustomKeyEventHandler((e) => {
@@ -497,7 +748,7 @@ if (pane.engine && !isRawShell(pane.engine)) {
           // Let xterm.js pass the event through so they receive [Image 1].
           return true
         }
-        // Shell panes: Electron DOM paste is unreliable — handle via
+        // Shell panes: DOM paste is unreliable — handle via
         // main-process clipboard + xterm paste.
         e.preventDefault()
         void pasteFromClipboard()
@@ -1075,7 +1326,7 @@ if (pane.engine && !isRawShell(pane.engine)) {
             ●
           </button>
         ) : null}
-        {tauri && pane.engine && !isRawShell(pane.engine) ? (
+        {pane.engine && !isRawShell(pane.engine) ? (
           <>
             <button
               type="button"
@@ -1127,6 +1378,28 @@ if (pane.engine && !isRawShell(pane.engine)) {
             ) : null}
             <button
               type="button"
+              className={`orch-btn nodrag${orchestratorOn ? ' on' : ''}`}
+              aria-pressed={orchestratorOn}
+              disabled={brainBusy}
+              title={
+                orchestratorOn
+                  ? 'WebOrchestrator włączony — kliknij, aby wyłączyć'
+                  : 'Włącz WebOrchestrator (Mózg w przeglądarce)'
+              }
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                toggleOrchestrator()
+              }}
+            >
+              <span
+                className={`orch-dot${orchestratorOn ? (brainAwaitingUser ? ' ask' : ' on') : ''}`}
+                aria-hidden="true"
+              />
+              WebOrch
+            </button>
+            <button
+              type="button"
               className="ghost mode-resend nodrag"
               title="Wyślij ponownie prompt bieżącego trybu do tego CLI (bracketed paste)"
               style={{ padding: '1px 6px', fontSize: 10 }}
@@ -1172,13 +1445,15 @@ if (pane.engine && !isRawShell(pane.engine)) {
           +
         </button>
         <button
-          className="iconx"
+          type="button"
+          className="iconx nodrag"
           title={
             pane.engine
               ? 'zamknij okno — sesja CLI zostanie zakończona, siatka zmieści pozostałe'
               : 'usuń to puste okno z siatki'
           }
           aria-label="zamknij okno CLI"
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation()
             onClose()
@@ -1244,6 +1519,270 @@ if (pane.engine && !isRawShell(pane.engine)) {
             onClick={(e) => {
               e.stopPropagation()
               setModePendingPrompt(false)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {pane.engine && !isRawShell(pane.engine) && orchAccessAsk && !orchestratorOn ? (
+        <div className="brain-proposal nodrag" role="group" aria-label="propozycja dostępu do AI Studio">
+          <span className="brain-proposal-text">Włączyć dostęp do AI Studio?</span>
+          <button
+            type="button"
+            className="brain-btn primary nodrag"
+            disabled={brainBusy}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              void confirmOrchAccess('full')
+            }}
+          >
+            Full
+          </button>
+          <button
+            type="button"
+            className="brain-btn nodrag"
+            disabled={brainBusy}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              void confirmOrchAccess('ask')
+            }}
+          >
+            Ask
+          </button>
+          <button
+            type="button"
+            className="brain-btn nodrag"
+            disabled={brainBusy}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              setOrchAccessAsk(false)
+            }}
+          >
+            Anuluj
+          </button>
+        </div>
+      ) : null}
+      {pane.engine && !isRawShell(pane.engine) && orchestratorOn && orchPendingGoal ? (
+        <div className="brain-bar nodrag" role="region" aria-label="WebOrchestrator — cel">
+          <div className="brain-row">
+            <span className="brain-pill">WebOrch</span>
+            <span className="brain-goal-hint">
+              Wpisz cel — wyśle się z wbudowaną instrukcją połączenia z AI Studio
+            </span>
+            <input
+              className="brain-goal-input nodrag"
+              value={orchGoal}
+              placeholder="Cel…"
+              aria-label="Cel WebOrchestratora"
+              onChange={(e) => setOrchGoal(e.target.value)}
+              onMouseDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void startOrchGoal()
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setOrchPendingGoal(false)
+                  setOrchGoal('')
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="brain-btn primary nodrag"
+              disabled={brainBusy || !orchGoal.trim()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                void startOrchGoal()
+              }}
+            >
+              Start
+            </button>
+            <button
+              type="button"
+              className="quota-close nodrag"
+              aria-label="zamknij pasek celu WebOrch"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                setOrchPendingGoal(false)
+                setOrchGoal('')
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {pane.engine && !isRawShell(pane.engine) && orchestratorOn ? (
+        <div className="brain-bar nodrag" role="region" aria-label="WebOrchestrator">
+          <div className="brain-row brain-row-line">
+            <span
+              className={`brain-dot${brainAwaitingUser ? ' ask' : ' on'}`}
+              aria-hidden="true"
+            />
+            <span className="brain-pill">WebOrch</span>
+            <span className="brain-status" role="status">
+              {brainBrowserBlocked ? 'brak dostępu do AI Studio' : 'Połączony z WebOrchestratorem'}
+            </span>
+            <span className="brain-actions">
+              <button
+                type="button"
+                className={`brain-btn nodrag${brainTurnEnded ? ' attn' : ''}`}
+                disabled={brainBusy}
+                title="Awaryjne wysłanie raportu, jeśli CLI nie zgłosiło go samo"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void buildReport()
+                }}
+              >
+                Raport
+              </button>
+              <button
+                type="button"
+                className="brain-btn nodrag"
+                disabled={brainBusy}
+                title="Zatrzymuje pętlę WebOrch w tym oknie"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void stopBrainLoop()
+                }}
+              >
+                Stop
+              </button>
+            </span>
+          </div>
+          {brainReportOpen ? (
+            <div className="brain-report-box">
+              <textarea
+                className="brain-report-input nodrag"
+                value={brainReport}
+                aria-label="Podgląd raportu do Mózgu"
+                rows={4}
+                onChange={(e) => setBrainReport(e.target.value)}
+                onMouseDown={(e) => e.stopPropagation()}
+              />
+              <div className="brain-report-actions">
+                <button
+                  type="button"
+                  className="brain-btn primary nodrag"
+                  disabled={brainBusy || !brainReport.trim()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void sendReport()
+                  }}
+                >
+                  Wyślij
+                </button>
+                <button
+                  type="button"
+                  className="brain-btn nodrag"
+                  disabled={brainBusy}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setBrainReportOpen(false)
+                  }}
+                >
+                  Anuluj
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {showStopBanner ? (
+        <div className="brain-banner stop" role="alert">
+          <span className="brain-banner-title">WebOrch STOP</span>
+          <span className="brain-banner-text">{stopReason}</span>
+          <button
+            type="button"
+            className="brain-btn nodrag"
+            disabled={brainBusy}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              void resetBrainLoop()
+            }}
+          >
+            {brain?.decision === 'stop_paused' ? 'Wznów' : 'Kontynuuj'}
+          </button>
+          <button
+            type="button"
+            className="quota-close nodrag"
+            aria-label="zamknij komunikat stopu WebOrch"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              setBrainDismissed(brainBannerKey)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {showDirectiveBanner ? (
+        <div
+          className={`brain-banner ${brainKind === 'ask_user' ? 'ask' : brainKind === 'done' ? 'done' : 'next'}`}
+          role={brainKind === 'ask_user' ? 'alert' : 'status'}
+        >
+          <span className="brain-banner-title">
+            {brainKind === 'ask_user'
+              ? 'MÓZG PYTA CIEBIE'
+              : brainKind === 'done'
+                ? 'GOTOWE'
+                : 'ZADANIE OD MÓZGU'}
+          </span>
+          <span className="brain-banner-text">{brainPayload}</span>
+          {brainKind === 'next_task' ? (
+            <button
+              type="button"
+              className="brain-btn primary nodrag"
+              disabled={brainBusy}
+              title="Wklej treść zadania do CLI (bracketed paste + Enter, tylko po kliknięciu)"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                void pasteToCli(
+                  brainPayload,
+                  'nie udało się wkleić zadania do PTY — sprawdź, czy CLI działa.'
+                )
+              }}
+            >
+              Wklej zadanie do CLI
+            </button>
+          ) : null}
+          {brainKind === 'done' ? (
+            <button
+              type="button"
+              className="brain-btn nodrag"
+              disabled={brainBusy}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                void resetBrainLoop()
+              }}
+            >
+              Reset
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="quota-close nodrag"
+            aria-label="zamknij baner WebOrch"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              setBrainDismissed(brainBannerKey)
             }}
           >
             ×
@@ -1479,7 +2018,6 @@ if (pane.engine && !isRawShell(pane.engine)) {
           providers={providers}
           favorites={favoriteEngines}
           current={pane.engine}
-          hasHandle={Boolean(pane.sessionHandle)}
           onPick={(engine, withContext) => {
             void switchFromQuota(engine, withContext)
           }}

@@ -10,6 +10,7 @@
 pub mod activity;
 pub mod auth;
 pub mod board;
+pub mod brain;
 pub mod browser;
 pub mod cli_updater;
 pub mod engines;
@@ -57,10 +58,16 @@ pub use board::{
     strip_ansi_basic, BoardHubStub, BoardNote, BoardPane, BoardRelation, BoardSnapshot,
     BOARD_MD_REL, BOARD_REL_PATH, FILE_STALE_MS,
 };
+pub use brain::{
+    check_brain_action, clamp_max_rounds, detect_brain_site, format_brain_report,
+    normalize_error_sig, parse_brain_directive, submit_chord, worker_contract, worker_reminder,
+    BrainDirective, BrainLoopState, BrainSite, LoopDecision, BRAIN_DEFAULT_MAX_ROUNDS,
+    BRAIN_MAX_REPEATED_ERRORS, BRAIN_MAX_ROUNDS_LIMIT, PQ_ORCHESTRATOR_ENV,
+};
 pub use browser::{
     check_browser_action, format_ax_snapshot, is_allowed_browser_url, parse_key_chord,
-    pq_hint_for_pane, AccessDecision, AxNode, BrowserAction, BrowserLock, KeyChord,
-    AX_MAX_NODES, AX_SNAPSHOT_MAX,
+    pq_hint_for_pane, pq_hint_for_pane_ext, AccessDecision, AxNode, BrowserAction, BrowserLock,
+    KeyChord, AX_MAX_NODES, AX_SNAPSHOT_MAX,
 };
 pub use cli_updater::{
     engine_id_for_item, is_manual, is_newer, parse_semver, update_plan_for, updatable_engines,
@@ -133,8 +140,9 @@ pub use sessions::{
     Segment, SegmentSource, SessionStore, Thread, SCHEMA_VERSION,
 };
 pub use store::{
-    empty_snapshot, exists_state, exists_state_at, load_state, load_state_from, sanitize_ui,
-    save_state, save_state_to, state_path, state_path_in, touch_workspace, AccentId, AgentMode,
+    default_max_rounds, empty_snapshot, exists_state, exists_state_at, load_state, load_state_from,
+    sanitize_ui, save_state, save_state_to, state_path, state_path_in, touch_workspace, AccentId,
+    AgentMode,
     AppSnapshot, Area, AuthProvider, BrowserAccess, CursorStyleId, EngineAction, FontId,
     GoogleOAuthConfig, ModelChoice, NotificationSettings, PaneState, ProviderInfo, StoreError,
     UiSettings, UserSession, Workspace, LAYOUTS, MAX_PANES, UI_FONT_MAX, UI_FONT_MIN,

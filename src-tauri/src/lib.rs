@@ -9,6 +9,7 @@
 mod agent_bridge;
 mod auth;
 mod board;
+mod brain_hub;
 mod browser_cdp;
 mod browser_hub;
 mod browser_webview;
@@ -230,7 +231,7 @@ pub fn run() {
         // other init (two instances = two servers on :4747 + split /pair token)
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // second launch → surface the window that already runs
-            if let Some(w) = app.get_webview_window("main") {
+            if let Some(w) = app.get_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -356,6 +357,12 @@ pub fn run() {
             cmd::browser_set_visible,
             cmd::browser_nav,
             cmd::browser_close_embedded,
+            cmd::pane_set_orchestrator,
+            cmd::brain_state,
+            cmd::brain_reset,
+            cmd::brain_stop,
+            cmd::brain_build_auto_report,
+            cmd::brain_send_text,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
@@ -398,7 +405,7 @@ pub fn run() {
             });
             pty.set_hooks(hooks);
 
-            if let Some(w) = app_handle.get_webview_window("main") {
+            if let Some(w) = app_handle.get_webview("main") {
                 let zoom = state.lock().unwrap().ui.zoom;
                 let _ = w.set_zoom(zoom);
             }
@@ -440,32 +447,22 @@ pub fn run() {
                 cli_update,
                 agent_bridge,
                 browser,
+                brain_loops: Mutex::new(std::collections::HashMap::new()),
             });
 
             boot(app_handle.clone());
             Ok(())
         })
-        .on_window_event(|_window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => crate::cmd::close_log("WindowEvent: CloseRequested"),
-            tauri::WindowEvent::Destroyed => crate::cmd::close_log("WindowEvent: Destroyed"),
-            _ => {}
-        })
         .build(tauri::generate_context!())
         .expect("error while building pq tauri application");
 
-    app.run(|app, event| match event {
-        tauri::RunEvent::ExitRequested { .. } => {
-            crate::cmd::close_log("RunEvent: ExitRequested start");
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { .. } = event {
             if let Some(st) = app.try_state::<Pq>() {
                 let snap = st.state.lock().unwrap().clone();
-                crate::cmd::close_log("ExitRequested: state cloned");
                 pty::persist_sessions(&snap, &st.pty);
-                crate::cmd::close_log("ExitRequested: persist done");
                 st.pty.kill_all();
-                crate::cmd::close_log("ExitRequested: kill done");
             }
         }
-        tauri::RunEvent::Exit => crate::cmd::close_log("RunEvent: Exit"),
-        _ => {}
     });
 }

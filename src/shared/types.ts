@@ -128,6 +128,10 @@ export interface PaneState {
   mode?: AgentMode
   /** built-in browser access; absent = `off` (pq-core `BrowserAccess` default). */
   browserAccess?: BrowserAccess
+  /** WebOrchestrator mode for this pane; absent = false. */
+  orchestrator?: boolean
+  /** max WebOrchestrator rounds (1..20); absent = 5. */
+  orchestratorMaxRounds?: number
 }
 
 /** Normalized rectangle (unit space 0..1) of a pane in the workspace grid. */
@@ -380,12 +384,12 @@ export const ENGINE_ORDER: EngineId[] = [
   'antigravity',
   'zcode',
   'ori',
-  'cursor',
   'freebuff',
   'kimi',
   'cline',
   'qoder',
   'baicode',
+  'cursor',
   'kilocode',
   'codebuddy',
   'shell',

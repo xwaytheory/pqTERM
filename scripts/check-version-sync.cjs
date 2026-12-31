@@ -5,7 +5,7 @@
  * Two failure classes it exists for:
  *
  *  1) Product version drifting apart between the places that must agree
- *     (package.json / crates / src-tauri / stamp-host / README / lock entries).
+ *     (package.json / crates / src-tauri / README / lock entries).
  *
  *  2) A blind search-replace over a Cargo.lock rewriting a *dependency* version.
  *     Real incident (2026-09-15, commit 11b420b): bump 1.1.6 -> 1.1.7 also rewrote
@@ -111,17 +111,6 @@ if (!product) {
   problems.push('package.json: brak pola "version"')
 }
 
-/** stamp-host niesie wersję albo dosłownie (`--set-product-version', '1.2.3'`),
- *  albo od C12 przez `require('.../package.json').version` — ten kształt jest
- *  z definicji zsynchronizowany z package.json, więc go akceptujemy. Plik bez
- *  żadnej z tych form to problem. */
-function stampHostVersion(raw, product) {
-  if (raw === null) return null
-  const literal = raw.match(/--set-product-version', '([^']+)'/)
-  if (literal) return literal[1]
-  return raw.includes("'--set-product-version', appVersion") && product ? product : null
-}
-
 const places = {
   'package.json': productJson?.version ?? null,
   'package-lock.json (root)': readJson('package-lock.json')?.version ?? null,
@@ -134,7 +123,6 @@ const places = {
     'crates/pq-core/src/version.rs',
     /WORKSPACE_VERSION: &str = "([^"]+)"/
   ),
-  'scripts/stamp-host.cjs': stampHostVersion(read('scripts/stamp-host.cjs'), product),
   'README.md': grab('README.md', /\*\*Wersja: ([\d.]+)\*\*/)
 }
 

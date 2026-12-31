@@ -358,6 +358,16 @@ pub fn parse_key_chord(raw: &str) -> Result<KeyChord, String> {
 /// Per-pane hint injected as `PQ_HINT`. When browser access is Off it contains
 /// neither the word `browser` nor any Polish browser wording.
 pub fn pq_hint_for_pane(mode: AgentMode, configured_browser: BrowserAccess) -> String {
+    pq_hint_for_pane_ext(mode, configured_browser, false)
+}
+
+/// Like [`pq_hint_for_pane`], plus the WebOrchestrator brain commands/reminder
+/// when the orchestrator is on and the browser allows sending (Ask/Full).
+pub fn pq_hint_for_pane_ext(
+    mode: AgentMode,
+    configured_browser: BrowserAccess,
+    orchestrator: bool,
+) -> String {
     let effective = effective_browser_access(mode, configured_browser);
     let mut lines: Vec<String> = Vec::new();
     match mode {
@@ -395,6 +405,18 @@ pub fn pq_hint_for_pane(mode: AgentMode, configured_browser: BrowserAccess) -> S
                 );
             }
         }
+    }
+    if orchestrator
+        && configured_browser != BrowserAccess::Off
+        && configured_browser != BrowserAccess::ReadOnly
+    {
+        lines.push(
+            "  pqterm brain ask \"<pytanie>\" | pqterm brain report \"<raport>\"".to_string(),
+        );
+        lines.push(
+            "Jesteś Wykonawcą WebOrchestratora: 1 zadanie naraz, po nim pqterm brain report, czekaj na [[NEXT_TASK]] / [[ASK_USER]] / [[DONE]]."
+                .to_string(),
+        );
     }
     lines.join("\n")
 }
@@ -596,6 +618,35 @@ mod tests {
             assert!(!lower.contains("browser"), "Off hint mentions browser: {hint}");
             assert!(!lower.contains("przegląd"), "Off hint mentions przegląd: {hint}");
             assert!(!hint.contains("browser"));
+        }
+    }
+
+    #[test]
+    fn pq_hint_ext_hides_brain_when_off_or_orchestrator_off() {
+        for mode in MODES {
+            for orchestrator in [false, true] {
+                let hint = pq_hint_for_pane_ext(mode, BrowserAccess::Off, orchestrator);
+                let lower = hint.to_lowercase();
+                assert!(!lower.contains("browser"), "Off hint mentions browser: {hint}");
+                assert!(!lower.contains("przegląd"), "Off hint mentions przegląd: {hint}");
+                assert!(!lower.contains("brain"), "Off hint mentions brain: {hint}");
+            }
+            let plain = pq_hint_for_pane_ext(mode, BrowserAccess::Full, false);
+            assert!(!plain.to_lowercase().contains("brain"));
+            let ro = pq_hint_for_pane_ext(mode, BrowserAccess::ReadOnly, true);
+            assert!(!ro.to_lowercase().contains("brain"));
+        }
+        let full = pq_hint_for_pane_ext(AgentMode::Build, BrowserAccess::Full, true);
+        assert!(full.contains("pqterm brain ask"));
+        assert!(full.contains("pqterm brain report"));
+        assert!(full.contains("[[NEXT_TASK]]"));
+        for mode in MODES {
+            for access in ACCESS {
+                assert_eq!(
+                    pq_hint_for_pane(mode, access),
+                    pq_hint_for_pane_ext(mode, access, false)
+                );
+            }
         }
     }
 

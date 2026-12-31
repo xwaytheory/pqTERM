@@ -1,6 +1,7 @@
 //! Engine catalog + provider merge (Electron `engines.ts` / `store.mergeProviders` twin).
 //!
-//! Source of truth: `src/main/engines.ts` (order: `ENGINE_ORDER` in `src/shared/types.ts`).
+//! Source of truth: `ENGINE_ORDER` in `src/shared/types.ts` (parity-checked by
+//! `src/shared/engine-parity.test.ts`).
 //! Static specs only — PATH probing stays Electron `providers.ts` / Tauri `providers.rs`.
 
 use crate::store::{EngineAction, ModelChoice, ProviderInfo};
@@ -196,7 +197,7 @@ impl EngineSpec {
     }
 }
 
-/// Built-in engines — 26 ids in `ENGINE_ORDER`, data 1:1 with `src/main/engines.ts`.
+/// Built-in engines — 26 ids in `ENGINE_ORDER`, parity-checked against `src/shared/types.ts`.
 pub static ENGINE_SPECS: &[EngineSpec] = &[
     EngineSpec {
         id: "grok",

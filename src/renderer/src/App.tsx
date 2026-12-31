@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PqAPI } from '../../preload/index'
+import type { PqAPI } from '../../shared/pqApi'
 import type { AppSnapshot, SyncEvent } from '../../shared/types'
 import LoginScreen from './screens/LoginScreen'
 import DeckScreen from './screens/DeckScreen'
@@ -14,12 +14,11 @@ export default function App() {
     let off: (() => void) | undefined
     let offSync: (() => void) | undefined
     ;(async () => {
-      // Only the Electron preload injects the bridge (contextBridge, see src/preload). The Tauri
-      // port reuses this renderer but has no bridge yet, so say that in one sentence instead of
-      // dying on "Cannot read properties of undefined (reading 'state')".
+      // installTauriBridge() injects window.pq only in the Tauri webview; without
+      // __TAURI_INTERNALS__ say so in one sentence instead of crashing on `host.state`.
       const host = window.pq as PqAPI | undefined
       if (!host) {
-        setBoot('brak mostu do main process · okno Tauri (tor portu) nie ma jeszcze mostka — odpal `npm run dev`')
+        setBoot('brak mostu Tauri — uruchom aplikację przez pq.exe (START-dev.cmd albo START-pr.cmd)')
         return
       }
       try {

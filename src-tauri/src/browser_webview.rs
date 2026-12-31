@@ -418,6 +418,18 @@ impl BrowserBackend for WebView2Backend {
         .map_err(|e| format!("task: {e}"))?
     }
 
+    async fn insert_text(&self, text: &str) -> Result<String, String> {
+        let text = text.to_string();
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || {
+            let b = WebView2Backend::new(app);
+            b.call_cdp("Input.insertText", json!({ "text": text }))?;
+            Ok("ok".to_string())
+        })
+        .await
+        .map_err(|e| format!("task: {e}"))?
+    }
+
     async fn press(&self, key: &str) -> Result<String, String> {
         let (down, up) = press_events(key)?;
         let app = self.app.clone();

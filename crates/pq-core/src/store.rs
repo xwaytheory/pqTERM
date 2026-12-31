@@ -277,6 +277,11 @@ fn default_true() -> bool {
     true
 }
 
+/// Default `PaneState::orchestrator_max_rounds` (matches TS default 25).
+pub fn default_max_rounds() -> u32 {
+    crate::brain::BRAIN_DEFAULT_MAX_ROUNDS
+}
+
 /// Provider / engine row (kept lean; merge-with-ENGINE_SPECS is Electron-only for now).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -340,6 +345,10 @@ pub struct PaneState {
     pub mode: AgentMode,
     #[serde(default)]
     pub browser_access: BrowserAccess,
+    #[serde(default)]
+    pub orchestrator: bool,
+    #[serde(default = "default_max_rounds")]
+    pub orchestrator_max_rounds: u32,
 }
 
 /// Workspace grid snapshot.
@@ -527,6 +536,8 @@ mod tests {
                 area: None,
                 mode: AgentMode::Build,
                 browser_access: BrowserAccess::Off,
+                orchestrator: false,
+                orchestrator_max_rounds: default_max_rounds(),
             }],
             zoomed_pane_id: None,
             created_at: 1,
@@ -560,6 +571,29 @@ mod tests {
         let path = state_path_in(&dir.join("nope"));
         assert!(load_state_from(&path).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pane_orchestrator_fields_default_and_roundtrip() {
+        let old: PaneState = serde_json::from_value(serde_json::json!({
+            "id": "p1", "engine": null, "title": "t"
+        }))
+        .unwrap();
+        assert!(!old.orchestrator);
+        assert_eq!(old.orchestrator_max_rounds, 25);
+        assert_eq!(old.orchestrator_max_rounds, default_max_rounds());
+
+        let mut on = old.clone();
+        on.orchestrator = true;
+        on.orchestrator_max_rounds = 9;
+        let json = serde_json::to_value(&on).unwrap();
+        assert_eq!(json.get("orchestrator").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            json.get("orchestratorMaxRounds").and_then(|v| v.as_u64()),
+            Some(9)
+        );
+        let back: PaneState = serde_json::from_value(json).unwrap();
+        assert_eq!(back, on);
     }
 
     #[test]
@@ -614,6 +648,10 @@ mod tests {
         // missing mode/browserAccess get defaults
         assert_eq!(p2.mode, AgentMode::Build);
         assert_eq!(p2.browser_access, BrowserAccess::Off);
+        assert!(!p1.orchestrator);
+        assert_eq!(p1.orchestrator_max_rounds, 25);
+        assert!(!p2.orchestrator);
+        assert_eq!(p2.orchestrator_max_rounds, 25);
         assert_eq!(snap.notifications, NotificationSettings { enabled: false, sound: true });
         assert_eq!(snap.ui.accent, AccentId::Blue);
         assert_eq!(snap.ui.font_id, FontId::Jetbrains);

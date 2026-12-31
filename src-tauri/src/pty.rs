@@ -67,6 +67,8 @@ struct Session {
     pid: Option<u32>,
     /// unique per spawn — a superseded process must not remove the new session
     instance: u64,
+    /// explicit direct-child kill handle (`child.kill()` from the async waiter)
+    killer: Option<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
 }
 
 const MAX_BUF: usize = 512 * 1024;
@@ -154,6 +156,56 @@ pub struct PtySessionInfo {
     pub seq: u32,
     pub cols: u16,
     pub rows: u16,
+}
+
+/// Never kill PID 0 or our own process.
+pub(crate) fn should_kill_pid(pid: u32) -> bool {
+    pid != 0 && pid != std::process::id()
+}
+
+/// `taskkill` arguments for a whole Windows process tree.
+pub(crate) fn taskkill_args(pid: u32) -> Vec<String> {
+    vec!["/T".into(), "/F".into(), "/PID".into(), pid.to_string()]
+}
+
+/// Best-effort Windows process-tree kill: bounded wait (3 s), hidden window,
+/// null stdio. Call it without holding the sessions lock.
+pub(crate) fn kill_process_tree(pid: u32) {
+    if !should_kill_pid(pid) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("taskkill");
+        cmd.args(taskkill_args(pid));
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.creation_flags(0x08000000);
+        let Ok(mut child) = cmd.spawn() else {
+            return;
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
 }
 
 pub struct PtyManager {
@@ -252,6 +304,7 @@ impl PtyManager {
             }
         };
         let child_pid = child.process_id();
+        let killer = child.clone_killer();
         let instance = NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
         let writer = match pair.master.take_writer() {
@@ -292,6 +345,7 @@ impl PtyManager {
                 notice_tail: String::new(),
                 pid: child_pid,
                 instance,
+                killer: Some(killer),
             },
         );
         if let Some(h) = self.hooks() {
@@ -501,28 +555,48 @@ impl PtyManager {
         if let Some(h) = self.hooks() {
             h.on_exit(pane_id, 0, true);
         }
-        let child_writer = {
-            let mut s = self.sessions.lock().unwrap();
-            s.get_mut(pane_id).map(|sess| {
-                let w = std::mem::replace(&mut sess.child_writer, Box::new(std::io::sink()));
-                w
-            })
+        // Take the session out under a short lock; the map lock is never held
+        // while taskkill runs.
+        let session = {
+            let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            s.remove(pane_id)
         };
-        if let Some(mut w) = child_writer {
-            let _ = w.write_all(&[3u8, 28u8]); // Ctrl+C then Ctrl+\
-            let _ = w.flush();
+        let Some(session) = session else {
+            return;
+        };
+        let Session {
+            master,
+            mut child_writer,
+            handle,
+            pid,
+            killer,
+            ..
+        } = session;
+        let _ = child_writer.write_all(&[3u8, 28u8]); // Ctrl+C then Ctrl+\
+        let _ = child_writer.flush();
+        drop(child_writer);
+        if let Some(pid) = pid {
+            kill_process_tree(pid);
         }
-        let mut s = self.sessions.lock().unwrap();
-        if let Some(sess) = s.get_mut(pane_id) {
-            if let Some(h) = sess.handle.take() {
-                // best-effort: detached reader owns child wait/exit emit
-                drop(h);
-            }
+        if let Some(mut k) = killer {
+            let _ = k.kill();
+        }
+        // Drop the PTY master and the detached task handle so the reader/watcher
+        // cannot hang; the async task still waits on the child and exits.
+        drop(master);
+        if let Some(h) = handle {
+            drop(h);
         }
     }
 
     pub fn kill_all(&self) {
-        let ids: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
+        let ids: Vec<String> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
         for id in ids {
             self.kill_pane(&id);
         }
@@ -671,5 +745,23 @@ mod tests {
         apply_term_env_defaults(&mut custom);
         assert_eq!(custom.get("TERM_PROGRAM").map(String::as_str), Some("custom"));
         assert_eq!(custom.get("TERM").map(String::as_str), Some("xterm-256color"));
+    }
+
+    #[test]
+    fn should_kill_pid_guards_zero_and_self() {
+        assert!(!should_kill_pid(0));
+        assert!(!should_kill_pid(std::process::id()));
+        assert!(should_kill_pid(1));
+        let other = if std::process::id() == u32::MAX {
+            2
+        } else {
+            std::process::id() + 1
+        };
+        assert!(should_kill_pid(other));
+    }
+
+    #[test]
+    fn taskkill_args_use_tree_and_force() {
+        assert_eq!(taskkill_args(4242), vec!["/T", "/F", "/PID", "4242"]);
     }
 }

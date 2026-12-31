@@ -94,7 +94,7 @@ describe('formatDroppedPaths shell-aware', () => {
 })
 
 describe('pathShellForPane ENGINE_SPECS matrix contract', () => {
-  // Keep in sync with ENGINE_SPECS ids (src/main/engines.ts) and docs/DND-ENGINE-MATRIX.md
+  // Keep in sync with ENGINE_SPECS ids (crates/pq-core/src/engines.rs) and docs/DND-ENGINE-MATRIX.md
   const engines = [
     'grok',
     'omp',

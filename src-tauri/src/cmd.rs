@@ -49,6 +49,8 @@ pub struct Pq {
     pub cli_update: crate::cli_update::CliUpdateManager,
     pub agent_bridge: std::sync::Arc<crate::agent_bridge::AgentBridge>,
     pub browser: std::sync::Arc<crate::browser_hub::BrowserHub>,
+    pub brain_loops:
+        std::sync::Mutex<std::collections::HashMap<String, pq_core::brain::BrainLoopState>>,
 }
 
 /// Save the snapshot and notify the renderer. A save failure is logged and
@@ -130,12 +132,12 @@ pub fn app_info() -> AppInfo {
 
 #[tauri::command]
 pub fn window_minimize(app: AppHandle) {
-    let _ = app.get_webview_window("main").map(|w| w.minimize());
+    let _ = app.get_window("main").map(|w| w.minimize());
 }
 
 #[tauri::command]
 pub fn window_maximize_toggle(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         if w.is_maximized().unwrap_or(false) {
             let _ = w.unmaximize();
         } else {
@@ -146,37 +148,22 @@ pub fn window_maximize_toggle(app: AppHandle) {
 
 #[tauri::command]
 pub fn window_is_maximized(app: AppHandle) -> bool {
-    app.get_webview_window("main").and_then(|w| w.is_maximized().ok()).unwrap_or(false)
-}
-
-/// Temporary diagnostics for the window-close path (profile/close-debug.log).
-pub fn close_log(msg: &str) {
-    use std::io::Write;
-    let path = pq_core::env::user_data_dir().join("close-debug.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{msg}");
-    }
+    app.get_window("main").and_then(|w| w.is_maximized().ok()).unwrap_or(false)
 }
 
 #[tauri::command]
 pub fn window_close(app: AppHandle) {
-    close_log("window_close: invoked");
-    // Dispatch off the main thread: closing synchronously inside an IPC handler
-    // can re-enter the event loop and leave the window open.
-    tauri::async_runtime::spawn(async move {
-        if let Some(w) = app.get_webview_window("main") {
-            close_log("window_close: calling close()");
-            let res = w.close();
-            close_log(&format!("window_close: close() returned {res:?}"));
-        } else {
-            close_log("window_close: main window missing");
-        }
-    });
+    // `get_window`, not `get_webview_window`: the embedded browser adds a child
+    // webview (label `browser`) to the main window, and Tauri then reports
+    // `get_webview_window("main")` as None — closing worked only with the panel closed.
+    if let Some(w) = app.get_window("main") {
+        let _ = w.close();
+    }
 }
 
 #[tauri::command]
 pub fn window_set_title(app: AppHandle, title: String) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         let _ = w.set_title(&title);
     }
 }
@@ -899,6 +886,8 @@ fn idle_pane(title: String) -> PaneState {
         area: None,
         mode: AgentMode::Build,
         browser_access: BrowserAccess::Off,
+        orchestrator: false,
+        orchestrator_max_rounds: pq_core::brain::BRAIN_DEFAULT_MAX_ROUNDS,
     }
 }
 
@@ -1840,7 +1829,7 @@ pub fn activity_focus(
     }
     *state.focused_pane.lock().unwrap() = Some(pane_id.clone());
     let window_ok = app
-        .get_webview_window("main")
+        .get_window("main")
         .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false))
         .unwrap_or(false);
     if !window_ok {
@@ -1999,7 +1988,7 @@ fn apply_zoom(app: &AppHandle, state: &State<'_, Pq>, next_raw: f64) -> Result<f
         let patch = serde_json::json!({ "zoom": next_raw });
         g.ui = pq_core::store::sanitize_ui(Some(&patch), &base);
         let zoom = g.ui.zoom;
-        if let Some(w) = app.get_webview_window("main") {
+        if let Some(w) = app.get_webview("main") {
             w.set_zoom(zoom).map_err(|e| e.to_string())?;
         }
         (zoom, g.clone())
@@ -2867,6 +2856,271 @@ pub fn browser_close_embedded(app: AppHandle, state: State<'_, Pq>) -> Result<se
     Ok(serde_json::json!({ "closed": closed, "status": status }))
 }
 
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneSetOrchestratorPayload {
+    pub workspace_id: String,
+    pub pane_id: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+}
+
+#[tauri::command]
+pub fn pane_set_orchestrator(
+    app: AppHandle,
+    state: State<'_, Pq>,
+    payload: PaneSetOrchestratorPayload,
+) -> Result<serde_json::Value, String> {
+    let (snap, max_rounds) = {
+        let mut g = state.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == payload.workspace_id) else {
+            return Err("brak workspace".into());
+        };
+        let Some(p) = ws.panes.iter_mut().find(|p| p.id == payload.pane_id) else {
+            return Err("nie ma takiego pane".into());
+        };
+        let engine = p
+            .engine
+            .ok_or_else(|| "okno jest puste — uruchom silnik".to_string())?;
+        if engine.is_raw_shell() {
+            return Err("WebOrchestrator nie dotyczy surowej powłoki".to_string());
+        }
+        p.orchestrator = payload.enabled;
+        let mr = payload
+            .max_rounds
+            .unwrap_or(p.orchestrator_max_rounds);
+        p.orchestrator_max_rounds = pq_core::brain::clamp_max_rounds(mr);
+        let mr = p.orchestrator_max_rounds;
+        pq_core::store::touch_workspace(ws);
+        (g.clone(), mr)
+    };
+    emit_state(&app, &snap)?;
+    let mut out = {
+        let mut loops = state
+            .brain_loops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let st = crate::brain_hub::ensure_loop(&mut loops, &payload.pane_id, max_rounds);
+        if payload.enabled {
+            st.resume();
+        } else {
+            st.stop();
+        }
+        crate::brain_hub::loop_state_json(&payload.pane_id, st)
+    };
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("workspaceId".into(), serde_json::json!(payload.workspace_id));
+        obj.insert("orchestrator".into(), serde_json::json!(payload.enabled));
+    }
+    let _ = app.emit("brain:changed", out.clone());
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn brain_state(state: State<'_, Pq>, pane_id: String) -> Result<serde_json::Value, String> {
+    let max_rounds = crate::hub::pane_orchestrator_max_rounds(&state, &pane_id);
+    let mut loops = state
+        .brain_loops
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let st = crate::brain_hub::ensure_loop(&mut loops, &pane_id, max_rounds);
+    Ok(crate::brain_hub::loop_state_json(&pane_id, st))
+}
+
+#[tauri::command]
+pub fn brain_reset(
+    app: AppHandle,
+    state: State<'_, Pq>,
+    pane_id: String,
+) -> Result<serde_json::Value, String> {
+    let max_rounds = crate::hub::pane_orchestrator_max_rounds(&state, &pane_id);
+    let out = {
+        let mut loops = state
+            .brain_loops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let st = crate::brain_hub::ensure_loop(&mut loops, &pane_id, max_rounds);
+        st.reset();
+        crate::brain_hub::loop_state_json(&pane_id, st)
+    };
+    let _ = app.emit("brain:changed", out.clone());
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn brain_stop(
+    app: AppHandle,
+    state: State<'_, Pq>,
+    pane_id: String,
+) -> Result<serde_json::Value, String> {
+    let max_rounds = crate::hub::pane_orchestrator_max_rounds(&state, &pane_id);
+    let out = {
+        let mut loops = state
+            .brain_loops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let st = crate::brain_hub::ensure_loop(&mut loops, &pane_id, max_rounds);
+        st.stop();
+        crate::brain_hub::loop_state_json(&pane_id, st)
+    };
+    let _ = app.emit("brain:changed", out.clone());
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn brain_send_text(
+    state: State<'_, Pq>,
+    workspace_id: String,
+    pane_id: String,
+    text: String,
+    error_sig: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let max_rounds = {
+        let g = state.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ws) = g.workspaces.iter().find(|w| w.id == workspace_id) else {
+            return Err("brak workspace".into());
+        };
+        let Some(p) = ws.panes.iter().find(|p| p.id == pane_id) else {
+            return Err("nie ma takiego pane".into());
+        };
+        p.orchestrator_max_rounds
+    };
+    {
+        let mut loops = state
+            .brain_loops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::brain_hub::ensure_loop(&mut loops, &pane_id, max_rounds);
+    }
+    crate::brain_hub::brain_exchange(
+        &state.browser,
+        &state.brain_loops,
+        &pane_id,
+        &text,
+        error_sig.as_deref(),
+        crate::brain_hub::BRAIN_DEFAULT_TIMEOUT_MS,
+    )
+    .await
+    .map_err(|e| e.message)
+}
+
+fn git_diff_stat(cwd: &str) -> String {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("git");
+    cmd.args(["diff", "--stat"])
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return format!("git diff --stat niedostępny ({e})"),
+    };
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut out) = stdout.take() {
+            let _ = out.read_to_string(&mut s);
+        }
+        s
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return "git diff --stat timeout 5 s".to_string();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return format!("git diff --stat błąd ({e})");
+            }
+        }
+    };
+    let out = reader.join().unwrap_or_default();
+    let trimmed = out.trim();
+    if status.map(|s| s.success()).unwrap_or(false) {
+        if trimmed.is_empty() {
+            "(brak zmian w git diff --stat)".to_string()
+        } else {
+            trimmed.chars().take(900).collect()
+        }
+    } else {
+        format!(
+            "git diff --stat exit {}: {}",
+            status.and_then(|s| s.code()).unwrap_or(-1),
+            trimmed.chars().take(300).collect::<String>()
+        )
+    }
+}
+
+fn session_tail(pq: &Pq, thread_id: Option<&str>) -> String {
+    let Some(tid) = thread_id else {
+        return "brak sesji (brak zdarzeń)".to_string();
+    };
+    let events = match crate::hub::store(pq).recent_events(tid, 8) {
+        Ok(e) => e,
+        Err(e) => return format!("SessionStore: {e}"),
+    };
+    if events.is_empty() {
+        return "brak zdarzeń w sesji".to_string();
+    }
+    let lines: Vec<String> = events
+        .iter()
+        .flat_map(|ev| {
+            let cleaned = pq_core::sessions::clean_pty_chunk(&ev.text);
+            cleaned
+                .lines()
+                .filter_map(|line| {
+                    let trimmed = line.trim();
+                    let alnum = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+                    if alnum < 3 {
+                        return None;
+                    }
+                    let clipped: String = trimmed.chars().take(160).collect();
+                    Some(format!("{}: {}", ev.role.as_str(), clipped))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if lines.is_empty() {
+        return "brak zdarzeń w sesji".to_string();
+    }
+    format!("ostatnie zdarzenia: {}", lines.join(" | "))
+}
+
+#[tauri::command]
+pub fn brain_build_auto_report(
+    state: State<'_, Pq>,
+    workspace_id: String,
+    pane_id: String,
+) -> Result<String, String> {
+    let (cwd, thread_id) = {
+        let g = state.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ws) = g.workspaces.iter().find(|w| w.id == workspace_id) else {
+            return Err("brak workspace".into());
+        };
+        let Some(p) = ws.panes.iter().find(|p| p.id == pane_id) else {
+            return Err("nie ma takiego pane".into());
+        };
+        (ws.cwd.clone(), p.session_id.clone())
+    };
+    let changes = git_diff_stat(&cwd);
+    let results = session_tail(&state, thread_id.as_deref());
+    Ok(pq_core::brain::format_brain_report(
+        "OK", &changes, &results, "brak", 1800,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2901,6 +3155,8 @@ mod tests {
             area: None,
             mode: AgentMode::Build,
             browser_access: BrowserAccess::Off,
+            orchestrator: false,
+            orchestrator_max_rounds: pq_core::brain::BRAIN_DEFAULT_MAX_ROUNDS,
         }
     }
 

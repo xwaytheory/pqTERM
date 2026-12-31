@@ -3,9 +3,10 @@
 //! Runs on `127.0.0.1:0` with a tiny std TCP HTTP/1.1 server (no extra crates).
 
 use crate::cmd::Pq;
+use pq_core::brain::{check_brain_action, PQ_ORCHESTRATOR_ENV};
 use pq_core::browser::{
-    check_browser_action, is_allowed_browser_url, pq_hint_for_pane, AccessDecision, BrowserAction,
-    BrowserLock, AX_SNAPSHOT_MAX,
+    check_browser_action, is_allowed_browser_url, pq_hint_for_pane_ext, AccessDecision,
+    BrowserAction, BrowserLock, AX_SNAPSHOT_MAX,
 };
 use pq_core::modes::{allow_mode_change, effective_browser_access};
 use pq_core::store::{AgentMode, BrowserAccess};
@@ -17,7 +18,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 
@@ -28,6 +29,8 @@ pub struct WindowPolicy {
     pub slot: u32,
     pub mode: AgentMode,
     pub browser: BrowserAccess,
+    pub orchestrator: bool,
+    pub orchestrator_max_rounds: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +138,13 @@ pub fn allowed_tool_names(policy: &WindowPolicy) -> Vec<&'static str> {
             AccessDecision::Allow | AccessDecision::AskUser => out.push(name),
             AccessDecision::Deny(_) => {}
         }
+    }
+    if matches!(
+        check_brain_action(policy.orchestrator, policy.browser),
+        AccessDecision::Allow | AccessDecision::AskUser
+    ) {
+        out.push("brain_ask");
+        out.push("brain_report");
     }
     out
 }
@@ -246,6 +256,16 @@ fn base_tool_spec(name: &str) -> Option<Value> {
             "description": "Release the browser tab lock.",
             "inputSchema": {"type":"object","properties":{}}
         }),
+        "brain_ask" => json!({
+            "name": "brain_ask",
+            "description": "Send a question to the WebOrchestrator Brain in the browser and wait for the stable reply.",
+            "inputSchema": {"type":"object","properties":{"text":{"type":"string"},"timeoutMs":{"type":"integer"}},"required":["text"]}
+        }),
+        "brain_report" => json!({
+            "name": "brain_report",
+            "description": "Send a compact report to the WebOrchestrator Brain and wait for the next directive.",
+            "inputSchema": {"type":"object","properties":{"text":{"type":"string"},"errorSig":{"type":"string"},"timeoutMs":{"type":"integer"}},"required":["text"]}
+        }),
         _ => return None,
     };
     Some(obj)
@@ -341,6 +361,21 @@ pub trait BridgeHost: Send + Sync {
         Err("not implemented".into())
     }
     fn notify_browser_unlocked(&self, _pane_id: &str) {}
+    fn brain_state(&self, _pane_id: &str) -> Result<Value, (u16, String)> {
+        Err((501, "not implemented".into()))
+    }
+    fn brain_ask(
+        &self,
+        _pane_id: &str,
+        _text: &str,
+        _error_sig: Option<&str>,
+        _timeout_ms: u64,
+    ) -> Result<Value, (u16, String)> {
+        Err((501, "not implemented".into()))
+    }
+    fn brain_stop(&self, _pane_id: &str) -> Result<Value, (u16, String)> {
+        Err((501, "not implemented".into()))
+    }
 }
 
 fn parse_body(body: &[u8]) -> Result<Value, HttpReply> {
@@ -385,6 +420,29 @@ fn parse_browser_action(name: &str) -> Option<BrowserAction> {
     }
 }
 
+fn brain_gate<H: BridgeHost>(
+    host: &H,
+    policy: &WindowPolicy,
+    pane_id: &str,
+    action: &str,
+    args: &Value,
+) -> Result<(), HttpReply> {
+    match check_brain_action(policy.orchestrator, policy.browser) {
+        AccessDecision::Allow => Ok(()),
+        AccessDecision::AskUser => {
+            if host.request_browser_approval(pane_id, action, args) {
+                Ok(())
+            } else {
+                Err(HttpReply::err(
+                    403,
+                    "brak zgody użytkownika na akcję WebOrchestratora",
+                ))
+            }
+        }
+        AccessDecision::Deny(reason) => Err(HttpReply::err(403, reason)),
+    }
+}
+
 /// Pure request dispatcher (testable without Tauri). `token` is resolved to a
 /// pane on the server; `pane_id` from the body is never trusted.
 pub fn handle_request<H: BridgeHost>(
@@ -414,8 +472,9 @@ pub fn handle_request<H: BridgeHost>(
     match (m.as_str(), path) {
         ("GET", "/tools") => HttpReply::ok(json!({
             "tools": tools_json(&policy),
-            "hint": pq_hint_for_pane(policy.mode, policy.browser),
+            "hint": pq_hint_for_pane_ext(policy.mode, policy.browser, policy.orchestrator),
             "mode": mode_str(policy.mode),
+            "orchestrator": policy.orchestrator,
             "effectiveBrowser": effective_browser_access(policy.mode, policy.browser)
         })),
         ("GET", "/mode") => HttpReply::ok(json!({
@@ -568,6 +627,53 @@ pub fn handle_request<H: BridgeHost>(
                 Ok(v) => HttpReply::ok(v),
                 Err(e) => HttpReply::err(400, e),
             }
+        }
+        ("GET", "/brain/state") => {
+            if let Err(r) = brain_gate(host, &policy, &pane_id, "brain_state", &json!({})) {
+                return r;
+            }
+            match host.brain_state(&pane_id) {
+                Ok(v) => HttpReply::ok(v),
+                Err((s, m)) => HttpReply::err(s, m),
+            }
+        }
+        ("POST", "/brain/ask") | ("POST", "/brain/report") => {
+            let action = if path == "/brain/ask" {
+                "brain_ask"
+            } else {
+                "brain_report"
+            };
+            let b = match parse_body(body) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let Some(text) = as_str_field(&b, &["text"]) else {
+                return HttpReply::err(400, "brak text");
+            };
+            if let Err(r) = brain_gate(host, &policy, &pane_id, action, &b) {
+                return r;
+            }
+            let error_sig = if action == "brain_report" {
+                as_str_field(&b, &["errorSig", "error_sig"])
+            } else {
+                None
+            };
+            let timeout_ms = b
+                .get("timeoutMs")
+                .or_else(|| b.get("timeout_ms"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(crate::brain_hub::BRAIN_DEFAULT_TIMEOUT_MS);
+            match host.brain_ask(&pane_id, text, error_sig, timeout_ms) {
+                Ok(v) => HttpReply::ok(v),
+                Err((s, m)) => HttpReply::err(s, m),
+            }
+        }
+        ("POST", "/brain/stop") => match host.brain_stop(&pane_id) {
+            Ok(v) => HttpReply::ok(v),
+            Err((s, m)) => HttpReply::err(s, m),
+        },
+        ("POST", "/brain/reset") | ("GET", "/brain/reset") => {
+            HttpReply::err(403, "reset licznika rund tylko z UI")
         }
         ("POST", p) if p.starts_with("/browser/") => {
             let action_name = &p["/browser/".len()..];
@@ -764,6 +870,8 @@ impl BridgeHost for PqHost {
                     slot: (idx + 1) as u32,
                     mode: p.mode,
                     browser: p.browser_access,
+                    orchestrator: p.orchestrator,
+                    orchestrator_max_rounds: p.orchestrator_max_rounds,
                 });
             }
         }
@@ -1043,6 +1151,60 @@ impl BridgeHost for PqHost {
             pq.browser.emit_changed(json!({"unlocked": true}));
         }
     }
+
+    fn brain_state(&self, pane_id: &str) -> Result<Value, (u16, String)> {
+        let pq = self.pq().map_err(|e| (400, e))?;
+        let max_rounds = crate::hub::pane_orchestrator_max_rounds(&pq, pane_id);
+        let mut loops = pq
+            .brain_loops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let st = crate::brain_hub::ensure_loop(&mut loops, pane_id, max_rounds);
+        Ok(crate::brain_hub::loop_state_json(pane_id, st))
+    }
+
+    fn brain_ask(
+        &self,
+        pane_id: &str,
+        text: &str,
+        error_sig: Option<&str>,
+        timeout_ms: u64,
+    ) -> Result<Value, (u16, String)> {
+        let pq = self.pq().map_err(|e| (400, e))?;
+        let max_rounds = crate::hub::pane_orchestrator_max_rounds(&pq, pane_id);
+        {
+            let mut loops = pq
+                .brain_loops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            crate::brain_hub::ensure_loop(&mut loops, pane_id, max_rounds);
+        }
+        block_on(crate::brain_hub::brain_exchange(
+            &pq.browser,
+            &pq.brain_loops,
+            pane_id,
+            text,
+            error_sig,
+            timeout_ms,
+        ))
+        .map_err(|e| (e.status, e.message))
+    }
+
+    fn brain_stop(&self, pane_id: &str) -> Result<Value, (u16, String)> {
+        let pq = self.pq().map_err(|e| (400, e))?;
+        let max_rounds = crate::hub::pane_orchestrator_max_rounds(&pq, pane_id);
+        let out = {
+            let mut loops = pq
+                .brain_loops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let st = crate::brain_hub::ensure_loop(&mut loops, pane_id, max_rounds);
+            st.stop();
+            crate::brain_hub::loop_state_json(pane_id, st)
+        };
+        let _ = pq.app.emit("brain:changed", out.clone());
+        Ok(out)
+    }
 }
 
 // ---------------------------------------------------------------- server
@@ -1261,6 +1423,16 @@ fn handle_connection(
     write_reply(&mut stream, &reply);
 }
 
+/// `PQ_ORCHESTRATOR=1` only when the pane has WebOrchestrator enabled; removes
+/// the variable otherwise so a stale shell env can never leak it.
+pub fn apply_orchestrator_env(env: &mut HashMap<String, String>, orchestrator: bool) {
+    if orchestrator {
+        env.insert(PQ_ORCHESTRATOR_ENV.to_string(), "1".to_string());
+    } else {
+        env.remove(PQ_ORCHESTRATOR_ENV);
+    }
+}
+
 /// Inject bridge env into a pane spawn: `PQ_BRIDGE`, `PQ_TOKEN`, `PQ_SLOT`,
 /// `PQ_AGENT_MODE`, `PQ_HINT`, and prepend the exe directory to `PATH`.
 pub fn inject_bridge_env(
@@ -1281,10 +1453,15 @@ pub fn inject_bridge_env(
         pq_core::modes::mode_env_value(mode).to_string(),
     );
     let browser = crate::hub::pane_browser_access(pq, pane_id);
+    let orchestrator = crate::hub::pane_orchestrator(pq, pane_id);
+    apply_orchestrator_env(env, orchestrator);
     env.insert(
         "PQ_HINT".into(),
-        pq_hint_for_pane(mode, browser),
+        pq_hint_for_pane_ext(mode, browser, orchestrator),
     );
+    // `pqterm.exe` lives beside `pq.exe` (target/debug, target/release or the
+    // install dir); put that directory first so the matching CLI wins over any
+    // other pqterm on PATH.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let dir_s = dir.to_string_lossy().to_string();
@@ -1294,15 +1471,14 @@ pub fn inject_bridge_env(
                 .cloned()
                 .or_else(|| std::env::var("PATH").ok())
                 .unwrap_or_default();
-            let already = old
+            let rest: Vec<&str> = old
                 .split(sep)
-                .any(|p| p.eq_ignore_ascii_case(&dir_s));
-            let new_path = if already {
-                old
-            } else if old.is_empty() {
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&dir_s))
+                .collect();
+            let new_path = if rest.is_empty() {
                 dir_s
             } else {
-                format!("{dir_s}{sep}{old}")
+                format!("{dir_s}{sep}{}", rest.join(sep))
             };
             env.insert("PATH".into(), new_path);
         }
@@ -1327,9 +1503,17 @@ mod tests {
                     slot: 1,
                     mode,
                     browser,
+                    orchestrator: false,
+                    orchestrator_max_rounds: pq_core::brain::BRAIN_DEFAULT_MAX_ROUNDS,
                 }),
                 lock: Arc::new(Mutex::new(BrowserLock::new())),
             }
+        }
+
+        fn with_orchestrator(mode: AgentMode, browser: BrowserAccess) -> Self {
+            let h = Self::new(mode, browser);
+            h.policy.lock().unwrap().orchestrator = true;
+            h
         }
     }
 
@@ -1372,6 +1556,21 @@ mod tests {
         }
         fn browser_eval(&self, _p: &str, _js: &str) -> Result<Value, String> {
             Ok(json!({"value": 1}))
+        }
+        fn brain_state(&self, _p: &str) -> Result<Value, (u16, String)> {
+            Ok(json!({"round": 0, "maxRounds": 5}))
+        }
+        fn brain_ask(
+            &self,
+            _p: &str,
+            text: &str,
+            error_sig: Option<&str>,
+            _timeout_ms: u64,
+        ) -> Result<Value, (u16, String)> {
+            Ok(json!({"reply": "echo", "echo": text, "errorSig": error_sig}))
+        }
+        fn brain_stop(&self, _p: &str) -> Result<Value, (u16, String)> {
+            Ok(json!({"paused": true}))
         }
     }
 
@@ -1498,6 +1697,120 @@ mod tests {
         assert_eq!(call(&host, "POST", "/browser/unlock", Some("tok-a"), "{}").status, 200);
         let r3 = handle_request(&host_b, &toks, "POST", "/browser/status", Some("tok-b"), b"{}");
         assert_eq!(r3.status, 200);
+    }
+
+    #[test]
+    fn brain_endpoints_are_403_when_orchestrator_off_off_or_readonly() {
+        let no_orch = MockHost::new(AgentMode::Build, BrowserAccess::Full);
+        assert_eq!(
+            call(&no_orch, "POST", "/brain/ask", Some("tok-a"), r#"{"text":"hej"}"#).status,
+            403
+        );
+        assert_eq!(
+            call(&no_orch, "POST", "/brain/report", Some("tok-a"), r#"{"text":"r"}"#).status,
+            403
+        );
+        assert_eq!(call(&no_orch, "GET", "/brain/state", Some("tok-a"), "").status, 403);
+
+        let off = MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::Off);
+        assert_eq!(
+            call(&off, "POST", "/brain/ask", Some("tok-a"), r#"{"text":"hej"}"#).status,
+            403
+        );
+        assert_eq!(call(&off, "GET", "/brain/state", Some("tok-a"), "").status, 403);
+
+        let ro = MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::ReadOnly);
+        assert_eq!(
+            call(&ro, "POST", "/brain/ask", Some("tok-a"), r#"{"text":"hej"}"#).status,
+            403
+        );
+        assert_eq!(call(&ro, "GET", "/brain/state", Some("tok-a"), "").status, 403);
+
+        // Ask requires user approval; mock never approves -> 403.
+        let ask = MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::Ask);
+        assert_eq!(
+            call(&ask, "POST", "/brain/ask", Some("tok-a"), r#"{"text":"hej"}"#).status,
+            403
+        );
+
+        // Full + orchestrator: allowed; report forwards errorSig.
+        let full = MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::Full);
+        let ok = call(&full, "POST", "/brain/ask", Some("tok-a"), r#"{"text":"hej"}"#);
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body["echo"], "hej");
+        let rep = call(
+            &full,
+            "POST",
+            "/brain/report",
+            Some("tok-a"),
+            r#"{"text":"r","errorSig":"boom"}"#,
+        );
+        assert_eq!(rep.status, 200);
+        assert_eq!(rep.body["errorSig"], "boom");
+        assert_eq!(call(&full, "GET", "/brain/state", Some("tok-a"), "").status, 200);
+        assert_eq!(call(&full, "POST", "/brain/ask", Some("tok-a"), r#"{}"#).status, 400);
+    }
+
+    #[test]
+    fn brain_tools_hidden_unless_orchestrator_and_send_access() {
+        let tool_names = |host: &MockHost| -> Vec<String> {
+            let tools = call(host, "GET", "/tools", Some("tok-a"), "");
+            assert_eq!(tools.status, 200);
+            tools.body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect()
+        };
+        for host in [
+            MockHost::new(AgentMode::Build, BrowserAccess::Full),
+            MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::Off),
+            MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::ReadOnly),
+        ] {
+            let names = tool_names(&host);
+            assert!(!names.iter().any(|n| n.starts_with("brain_")), "{names:?}");
+        }
+        for host in [
+            MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::Full),
+            MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::Ask),
+        ] {
+            let names = tool_names(&host);
+            assert!(names.iter().any(|n| n == "brain_ask"), "{names:?}");
+            assert!(names.iter().any(|n| n == "brain_report"), "{names:?}");
+            let tools = call(&host, "GET", "/tools", Some("tok-a"), "");
+            let hint = tools.body["hint"].as_str().unwrap_or("");
+            assert!(hint.contains("pqterm brain ask"), "{hint}");
+        }
+    }
+
+    #[test]
+    fn agent_token_cannot_reset_rounds_and_can_always_stop() {
+        let full = MockHost::with_orchestrator(AgentMode::Build, BrowserAccess::Full);
+        assert_eq!(
+            call(&full, "POST", "/brain/reset", Some("tok-a"), "{}").status,
+            403
+        );
+        assert_eq!(
+            call(&full, "GET", "/brain/reset", Some("tok-a"), "").status,
+            403
+        );
+        let no_orch = MockHost::new(AgentMode::Build, BrowserAccess::Off);
+        assert_eq!(
+            call(&no_orch, "POST", "/brain/stop", Some("tok-a"), "{}").status,
+            200
+        );
+    }
+
+    #[test]
+    fn pq_orchestrator_env_is_set_only_when_enabled() {
+        let mut env = HashMap::new();
+        apply_orchestrator_env(&mut env, false);
+        assert!(!env.contains_key("PQ_ORCHESTRATOR"));
+        apply_orchestrator_env(&mut env, true);
+        assert_eq!(env.get("PQ_ORCHESTRATOR").map(String::as_str), Some("1"));
+        apply_orchestrator_env(&mut env, false);
+        assert!(!env.contains_key("PQ_ORCHESTRATOR"));
     }
 
     #[test]

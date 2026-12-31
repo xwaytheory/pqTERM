@@ -675,7 +675,8 @@ export default function DeckScreen({ snap }: { snap: AppSnapshot }) {
         <nav className="dock">
           <button
             className={snap.sidebarOpen ? 'dockbtn on' : 'dockbtn'}
-            title="workspaces"
+            title={snap.sidebarOpen ? 'Ukryj panel WORKSPACES' : 'Pokaż panel WORKSPACES'}
+            aria-label={snap.sidebarOpen ? 'Ukryj panel WORKSPACES' : 'Pokaż panel WORKSPACES'}
             onClick={() => window.pq.app.toggleSidebar()}
           >
             ⌂
@@ -893,6 +894,7 @@ export default function DeckScreen({ snap }: { snap: AppSnapshot }) {
           <BrowserPanel
             modalOpen={modal !== null}
             zoom={snap.ui?.zoom ?? 1}
+            workspaces={snap.workspaces}
             onClose={() => setBrowserOpen(false)}
           />
         ) : null}
